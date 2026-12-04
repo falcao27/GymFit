@@ -104,7 +104,7 @@ function updateCtxBanner() {
   document.body.classList.toggle('ctx', viewingOther());
 }
 function enterAluno(a) {
-  viewing = a; setDataOwner(a.uid); updateCtxBanner(); go('inicio');
+  viewing = a; setDataOwner(a.uid); updateCtxBanner(); db.warm(); go('inicio');
 }
 function exitAluno() {
   viewing = null; setDataOwner(me.uid); updateCtxBanner(); go('alunos');
@@ -117,9 +117,20 @@ const TITLES = { alunos: 'Meus alunos', inicio: 'Início', treino: 'Treinos', di
 
 document.querySelectorAll('.tabbar button').forEach((b) => (b.onclick = () => go(b.dataset.tab)));
 
+// Cada toque gera um "token". Telas que terminam de carregar depois de um toque mais novo são descartadas.
+let navToken = 0;
+const isStale = (tk) => tk !== navToken;
+let loadingTimer = null;
+
 async function go(t) {
   if (tab === 'sessao' && t !== 'sessao') leaveSession();
   tab = t;
+  const tk = ++navToken;
+  // Mostra "carregando" se a tela demorar (evita a sensação de que o toque não funcionou).
+  clearTimeout(loadingTimer);
+  loadingTimer = setTimeout(() => {
+    if (!isStale(tk)) view.innerHTML = '<div class="loading" role="status" aria-label="Carregando"><span></span></div>';
+  }, 120);
   document.querySelectorAll('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.tab === t));
   $('#title').textContent = TITLES[t];
   document.body.classList.toggle('home', t === 'inicio');
@@ -127,8 +138,12 @@ async function go(t) {
   $('.tabbar [data-tab="dieta"]').hidden = ownPersonal();
   if (t === 'dieta' && ownPersonal()) return go('inicio');
   view.onclick = null; view.onchange = null;
-  await ({ alunos: renderAlunos, inicio: renderInicio, treino: renderTreino, dieta: renderDieta, progresso: renderProgresso, perfil: renderPerfil, sessao: renderSessao })[t]();
-  window.scrollTo(0, 0);
+  try {
+    await ({ alunos: renderAlunos, inicio: renderInicio, treino: renderTreino, dieta: renderDieta, progresso: renderProgresso, perfil: renderPerfil, sessao: renderSessao })[t](tk);
+  } finally {
+    if (!isStale(tk)) clearTimeout(loadingTimer);
+  }
+  if (!isStale(tk)) window.scrollTo(0, 0);
 }
 
 /* =========================================================
@@ -156,12 +171,10 @@ function avatarHtml(p, photo) {
 }
 
 // Semana atual (domingo a sábado): feito = treino finalizado; pendente = treino iniciado e não finalizado.
-async function weekStatus() {
+function weekStatus(sessions, active) {
   const today = dateKey();
   const dow = new Date(today + 'T12:00:00').getDay();
   const start = addDays(today, -dow);
-  const sessions = await db.all('sessions');
-  const active = await getActive();
   return Array.from({ length: 7 }, (_, i) => {
     const date = addDays(start, i);
     const done = sessions.filter((s) => s.date === date);
@@ -179,16 +192,18 @@ function heroSub(p, t) {
   return t ? GOALS[p.goal].label : 'Complete seu perfil';
 }
 
-async function renderInicio() {
+async function renderInicio(tk = navToken) {
   const p = await getProfile();
   const t = calcTargets(p);
   const h = new Date().getHours();
   const greet = h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite';
-  const photo = p.photoId ? await blobUrl(p.photoId) : null;
-  const active = await getActive();
-  const kcalToday = Math.round(sumItems((await db.all('meals')).filter((m) => m.date === dateKey()).flatMap((m) => m.items)).kcal);
-  const monthSessions = (await db.all('sessions')).filter((s) => s.date.slice(0, 7) === dateKey().slice(0, 7)).length;
-  const week = await weekStatus();
+  const [photo, active, meals, sessions] = await Promise.all([
+    p.photoId ? blobUrl(p.photoId) : null, getActive(),
+    ownPersonal() ? [] : db.all('meals'), db.all('sessions'),
+  ]);
+  const kcalToday = Math.round(sumItems(meals.filter((m) => m.date === dateKey()).flatMap((m) => m.items)).kcal);
+  const monthSessions = sessions.filter((s) => String(s.date).slice(0, 7) === dateKey().slice(0, 7)).length;
+  const week = weekStatus(sessions, active);
   const weekCount = week.filter((d) => d.done.length).length;
 
   const tile = (act, ic, label) => `<button class="tile" data-act="${act}"><span class="tile-ic">${icon(ic)}</span><span>${label}</span></button>`;
@@ -200,6 +215,7 @@ async function renderInicio() {
     </button>`;
   };
 
+  if (isStale(tk)) return;
   view.innerHTML = `
     <section class="hero">
       <button class="theme-btn" id="theme-btn" data-act="theme" aria-label="${isDark() ? 'Ativar modo claro' : 'Ativar modo noturno'}">${isDark() ? '☀️' : '🌙'}</button>
@@ -305,12 +321,14 @@ function editAvatar(p) {
    ========================================================= */
 const openWorkouts = new Set(); // fichas abertas (expandidas) no painel de treinos
 
-async function renderTreino() {
-  const workouts = (await db.all('workouts')).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name));
-  const sessions = (await db.all('sessions')).sort((a, b) => b.startedAt - a.startedAt);
+async function renderTreino(tk = navToken) {
+  const [allWorkouts, allSessions, activeNow] = await Promise.all([db.all('workouts'), db.all('sessions'), getActive()]);
+  const workouts = allWorkouts.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || String(a.name).localeCompare(String(b.name)));
+  const sessions = allSessions.sort((a, b) => b.startedAt - a.startedAt);
   const last30 = sessions.filter((s) => s.date >= addDays(dateKey(), -30)).length;
-  const active = await getActive();
+  const active = activeNow;
 
+  if (isStale(tk)) return;
   view.innerHTML = `
     ${active ? `<button class="live-banner" data-act="resume"><span>⏱ <b>${esc(active.workoutName)}</b> em andamento</span><span>Voltar ›</span></button>` : ''}
     <section class="card stats">
@@ -761,7 +779,7 @@ function exThumb(ex, url) {
   return `<span class="no-vid">${icon('treino')}</span>`;
 }
 
-async function renderSessao() {
+async function renderSessao(tk = navToken) {
   const S = await getActive();
   if (!S) return go('treino');
   currentS = S;
@@ -770,6 +788,7 @@ async function renderSessao() {
   const exDone = (i) => S.entries[i].sets.every((s) => s.done);
   const doneCount = () => S.entries.filter((_, i) => exDone(i)).length;
 
+  if (isStale(tk)) return;
   view.innerHTML = `
     <div class="s-head">
       <button class="s-back" data-act="back">‹ Voltar</button>
@@ -913,19 +932,23 @@ async function renderSessao() {
    ========================================================= */
 let dietDate = dateKey();
 
-async function renderDieta() {
+async function renderDieta(tk = navToken) {
   const profile = await getProfile();
   const targets = calcTargets(profile);
   if (!targets) {
+    if (isStale(tk)) return;
     view.innerHTML = `<p class="empty">Para calcular sua dieta, preencha seus dados e objetivo no Perfil.</p>
       <button class="btn primary block" data-act="perfil">Ir para o Perfil</button>`;
     delegate(view, { perfil: () => go('perfil') });
     return;
   }
-  const meals = (await db.all('meals')).filter((m) => m.date === dietDate).sort((a, b) => a.time.localeCompare(b.time));
+  const [allMeals, waterDoc, variantsDoc] = await Promise.all([
+    db.all('meals'), db.get('kv', 'water-' + dietDate), db.get('kv', 'planVariants'),
+  ]);
+  const meals = allMeals.filter((m) => m.date === dietDate).sort((a, b) => String(a.time).localeCompare(String(b.time)));
   const total = sumItems(meals.flatMap((m) => m.items));
-  const water = (await db.get('kv', 'water-' + dietDate))?.ml || 0;
-  const variants = (await db.get('kv', 'planVariants')) || { id: 'planVariants' };
+  const water = Number(waterDoc?.ml) || 0;
+  const variants = variantsDoc || { id: 'planVariants' };
   const plan = buildPlan(targets, dietDate, variants[dietDate] || 0);
   const thumbs = {};
   for (const m of meals) if (m.photoId) thumbs[m.id] = await blobUrl(m.photoId);
@@ -939,6 +962,7 @@ async function renderDieta() {
     </div>`;
   };
 
+  if (isStale(tk)) return;
   view.innerHTML = `
     <div class="datebar">
       <button class="icon-btn" data-act="prev" aria-label="Dia anterior">‹</button>
@@ -1151,12 +1175,12 @@ const r1 = (n) => Math.round(n * 10) / 10;
    ========================================================= */
 let progExercise = null;
 
-async function renderProgresso() {
+async function renderProgresso(tk = navToken) {
   const profile = await getProfile();
   const targets = calcTargets(profile);
-  const weights = (await db.all('weights')).sort((a, b) => a.date.localeCompare(b.date));
-  const sessions = (await db.all('sessions')).sort((a, b) => a.startedAt - b.startedAt);
-  const meals = await db.all('meals');
+  const [allWeights, allSessions, meals] = await Promise.all([db.all('weights'), db.all('sessions'), db.all('meals')]);
+  const weights = allWeights.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const sessions = allSessions.sort((a, b) => a.startedAt - b.startedAt);
 
   // kcal por dia (últimos 14 dias)
   const days = Array.from({ length: 14 }, (_, i) => addDays(dateKey(), i - 13));
@@ -1188,6 +1212,7 @@ async function renderProgresso() {
   const cKcal = barChart(kcalByDay, { target: targets?.kcal, unit: ' kcal', ariaLabel: 'Calorias por dia, últimos 14 dias' });
   const cEx = lineChart(exPoints, { unit: ' kg', ariaLabel: `Carga máxima em ${progExercise}` });
 
+  if (isStale(tk)) return;
   view.innerHTML = `
     <section class="card">
       <h3>Registrar medidas</h3>
@@ -1252,12 +1277,13 @@ async function renderProgresso() {
 /* =========================================================
    PERFIL
    ========================================================= */
-async function renderPerfil() {
+async function renderPerfil(tk = navToken) {
   const p = await getProfile();
   const t = calcTargets(p);
   const opt = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${v.label}</option>`).join('');
 
   const short = ownPersonal(); // cadastro do personal: só dados básicos
+  if (isStale(tk)) return;
   view.innerHTML = `
     ${short ? '' : t ? `
     <section class="card targets">
@@ -1429,13 +1455,15 @@ function accountHandlers() {
 /* =========================================================
    MEUS ALUNOS (personal)
    ========================================================= */
-async function renderAlunos() {
+async function renderAlunos(tk = navToken) {
   if (!isPersonal()) return go('inicio');
+  if (isStale(tk)) return;
   view.innerHTML = '<p class="muted">Carregando alunos...</p>';
   let tenant, alunos;
   try {
     [tenant, alunos] = await Promise.all([acct.getTenant(me.tenantId), acct.listAlunos(me.tenantId)]);
   } catch (err) {
+    if (isStale(tk)) return;
     view.innerHTML = `<p class="empty">Não foi possível carregar os alunos.<br>${esc(acct.authMessage(err))}</p>`;
     return;
   }
@@ -1443,6 +1471,7 @@ async function renderAlunos() {
   const link = `${location.origin}${location.pathname}?convite=${code}`;
   const ini = (a) => esc(a.avatarEmoji || (a.name || a.email || '?').split(/\s+/).map((x) => x[0]).slice(0, 2).join('').toUpperCase());
 
+  if (isStale(tk)) return;
   view.innerHTML = `
     <section class="card invite">
       <h3>Convide seus alunos</h3>
@@ -1663,6 +1692,7 @@ async function startApp(user) {
     }
   }
   hideAuthScreen(); updateCtxBanner();
+  db.warm();
   const active = await getActive();
   activeKnown = !!active;
   if (active && active.date === dateKey()) go('sessao'); // retoma treino em andamento

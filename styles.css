@@ -453,3 +453,13 @@ label.check input { width: 22px; height: 22px; margin: 0; }
 .grecaptcha-badge { visibility: hidden !important; }
 .recaptcha-note { text-align: center; font-size: 11px; color: var(--muted); margin: 14px 0 0; }
 .recaptcha-note a { color: inherit; }
+
+/* Toque responsivo: sem atraso de 300 ms / zoom de toque duplo nos botões */
+button, a, label.btn, .tile, .wd, .chip, select { touch-action: manipulation; }
+/* Carregando (aparece só se a tela demorar) */
+.loading { display: grid; place-items: center; padding: 60px 0; }
+.loading span {
+  width: 34px; height: 34px; border-radius: 50%;
+  border: 3px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }

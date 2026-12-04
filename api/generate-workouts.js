@@ -2,7 +2,7 @@
 // a partir do nível de experiência, objetivo e dados do perfil.
 // Só responde a usuários logados. Não recebe nome nem e-mail do aluno.
 import Anthropic from '@anthropic-ai/sdk';
-import { verifyUser, rateLimiter, configMissing, canUseAI } from './_lib/firebase-auth.js';
+import { verifyUser, rateLimiter, configMissing, configMessage, canUseAI } from './_lib/firebase-auth.js';
 
 const client = new Anthropic(); // lê ANTHROPIC_API_KEY
 const allowed = rateLimiter(10); // gerações por hora por usuário
@@ -87,7 +87,8 @@ const clampInt = (v, min, max, def) => {
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
-  if (configMissing()) return res.status(500).json({ error: 'Servidor sem configuração (ANTHROPIC_API_KEY / FIREBASE_PROJECT_ID).' });
+  const missing = configMissing();
+  if (missing.length) return res.status(500).json({ error: configMessage(missing) });
 
   const uid = await verifyUser(req);
   if (!uid) return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });

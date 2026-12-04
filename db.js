@@ -7,7 +7,7 @@ import { getAuth } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app-check.js';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
-  doc, collection, getDoc, getDocs, setDoc, deleteDoc, writeBatch,
+  doc, collection, getDoc, getDocs, getDocFromCache, getDocsFromCache, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 import { firebaseConfig, appCheckSiteKey } from './firebase-config.js';
 
@@ -49,14 +49,55 @@ export const setWriteErrorHandler = (fn) => { onWriteError = fn; };
 // e o Firestore envia quando houver conexão.
 const fire = (p) => { p.catch((err) => onWriteError(err)); return Promise.resolve(); };
 
+/* Leitura rápida: depois da 1ª busca no servidor (nesta abertura do app), as telas leem do cache do
+   aparelho na hora e o app atualiza o cache em segundo plano (no máx. a cada 30 s por caminho).
+   Assim trocar de painel não espera a internet. Escritas já atualizam o cache imediatamente. */
+const fetchedAt = new Map(); // caminho → última busca no servidor
+const REFRESH_MS = 30_000;
+function refreshInBackground(path, fetcher) {
+  if (Date.now() - (fetchedAt.get(path) || 0) < REFRESH_MS) return;
+  fetchedAt.set(path, Date.now());
+  fetcher().catch(() => fetchedAt.delete(path));
+}
+const parentPath = (path) => path.split('/').slice(0, -1).join('/');
+const MISSING = { exists: () => false, data: () => undefined };
+async function readDoc(r) {
+  const parentKnown = fetchedAt.has(parentPath(r.path)); // a coleção inteira já veio do servidor
+  if (fetchedAt.has(r.path) || parentKnown) {
+    try {
+      const snap = await getDocFromCache(r);
+      refreshInBackground(r.path, () => getDoc(r));
+      return snap;
+    } catch {
+      // Coleção já carregada e o documento não está nela: ele não existe.
+      if (parentKnown && !fetchedAt.has(r.path)) return MISSING;
+    }
+  }
+  const snap = await getDoc(r);
+  fetchedAt.set(r.path, Date.now());
+  return snap;
+}
+async function readDocs(c) {
+  if (fetchedAt.has(c.path)) {
+    try {
+      const snap = await getDocsFromCache(c);
+      refreshInBackground(c.path, () => getDocs(c));
+      return snap;
+    } catch { /* cache indisponível: busca no servidor */ }
+  }
+  const snap = await getDocs(c);
+  fetchedAt.set(c.path, Date.now());
+  return snap;
+}
+
 export const db = {
   async get(store, id) {
-    const snap = await getDoc(ref(store, id));
+    const snap = await readDoc(ref(store, id));
     if (!snap.exists()) return undefined;
     return isProfile(store, id) ? { ...snap.data(), id: 'profile' } : snap.data();
   },
   async all(store) {
-    const snap = await getDocs(col(store));
+    const snap = await readDocs(col(store));
     return snap.docs.map((d) => d.data());
   },
   put(store, value) {
@@ -69,6 +110,22 @@ export const db = {
   },
   del(store, id) {
     return fire(deleteDoc(ref(store, id)));
+  },
+  /** Pré-carrega (em segundo plano) os dados do dono atual, para as telas abrirem na hora. */
+  warm() {
+    const uid = ownerUid;
+    const profileRef = doc(fs, 'users', uid);
+    if (!fetchedAt.has(profileRef.path)) {
+      fetchedAt.set(profileRef.path, Date.now());
+      getDoc(profileRef).catch(() => fetchedAt.delete(profileRef.path));
+    }
+    for (const store of STORES) {
+      const c = collection(fs, 'users', uid, store);
+      if (!fetchedAt.has(c.path)) {
+        fetchedAt.set(c.path, Date.now());
+        getDocs(c).catch(() => fetchedAt.delete(c.path));
+      }
+    }
   },
   async clear(store) {
     const snap = await getDocs(col(store));

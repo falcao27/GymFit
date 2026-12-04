@@ -34,9 +34,12 @@ export function rateLimiter(maxPerHour) {
   };
 }
 
+/** Nomes das variáveis de ambiente que faltam (só os nomes, nunca os valores). */
 export function configMissing() {
-  return !process.env.FIREBASE_PROJECT_ID || !process.env.ANTHROPIC_API_KEY;
+  return ['ANTHROPIC_API_KEY', 'FIREBASE_PROJECT_ID'].filter((k) => !String(process.env[k] || '').trim());
 }
+export const configMessage = (missing) =>
+  `Servidor sem configuração: falta ${missing.join(' e ')} nas variáveis de ambiente da Vercel (depois de criar, faça Redeploy).`;
 
 /**
  * Só libera a IA para quem tem cadastro no app E está vinculado a um personal (tenant).

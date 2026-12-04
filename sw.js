@@ -1,5 +1,5 @@
 // Service worker: deixa o app abrir offline (cache do "esqueleto" do app).
-const CACHE = 'appfit-v7';
+const CACHE = 'appfit-v8';
 const SHELL = [
   './', './index.html', './styles.css', './app.js', './db.js',
   './nutrition.js', './charts.js', './manifest.json', './icon.svg',

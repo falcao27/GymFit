@@ -6,7 +6,7 @@
 //   ANTHROPIC_API_KEY     sua chave da API Anthropic
 //   FIREBASE_PROJECT_ID   o projectId do Firebase (o mesmo do firebase-config.js)
 import Anthropic from '@anthropic-ai/sdk';
-import { verifyUser, rateLimiter, configMissing, canUseAI } from './_lib/firebase-auth.js';
+import { verifyUser, rateLimiter, configMissing, configMessage, canUseAI } from './_lib/firebase-auth.js';
 const client = new Anthropic(); // lê ANTHROPIC_API_KEY
 
 const SCHEMA = {
@@ -47,9 +47,8 @@ const round1 = (n) => Math.round(n * 10) / 10;
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
 
-  if (configMissing()) {
-    return res.status(500).json({ error: 'Servidor sem configuração (ANTHROPIC_API_KEY / FIREBASE_PROJECT_ID).' });
-  }
+  const missing = configMissing();
+  if (missing.length) return res.status(500).json({ error: configMessage(missing) });
 
   // 1) Usuário logado?
   const uid = await verifyUser(req);
