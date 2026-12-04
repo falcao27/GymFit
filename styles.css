@@ -72,7 +72,7 @@ main { padding: 12px 14px; max-width: 640px; margin: 0 auto; }
 
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 6;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
   background: var(--surface); border-top: 1px solid var(--line);
   padding-bottom: var(--safe-b);
 }
@@ -440,3 +440,5 @@ body.ctx .topbar { top: 0; }
 .aluno-main { flex: 1; display: flex; align-items: center; gap: 12px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; padding: 4px 0; min-width: 0; }
 .aluno-main small { overflow: hidden; text-overflow: ellipsis; }
 .aluno-av { flex: none; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--tile-a); color: #fff; font-weight: 700; font-size: 18px; }
+
+.tabbar button[hidden] { display: none; }

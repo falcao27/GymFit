@@ -12,6 +12,12 @@ const fmtDate = (key) => { const [y, m, d] = key.split('-'); return `${d}/${m}`;
 const fmtDateLong = (key) => new Date(key + 'T12:00:00').toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'short' });
 const n1 = (v) => (Math.round(v * 10) / 10).toLocaleString('pt-BR');
 const nowTime = () => new Date().toTimeString().slice(0, 5);
+// Aceita "72.5" ou "72,5" (teclados em português usam vírgula).
+const parseNum = (v) => { const n = parseFloat(String(v ?? '').trim().replace(',', '.')); return Number.isFinite(n) ? n : NaN; };
+// Altura digitada em metros (1.80) e guardada em cm (180) para os cálculos. Aceita cm por engano.
+const parseHeightCm = (v) => { const n = parseNum(v); return n > 0 ? Math.round(n < 3 ? n * 100 : n) : ''; };
+const fmtHeightM = (cm) => (+cm > 0 ? (+cm / 100).toFixed(2) : '');
+const fmtNumIn = (v) => (v === '' || v == null || Number.isNaN(+v) ? '' : String(v));
 
 function toast(msg, ms = 2500) {
   const t = $('#toast');
@@ -85,6 +91,7 @@ let me = null;       // documento users/{uid} de quem está logado
 let viewing = null;  // aluno que o personal está vendo (ou null)
 const viewingOther = () => !!(viewing && me && viewing.uid !== me.uid);
 const isPersonal = () => me?.role === 'personal';
+const ownPersonal = () => isPersonal() && !viewingOther(); // personal vendo os próprios dados
 
 function updateCtxBanner() {
   const b = $('#ctx-banner');
@@ -116,6 +123,8 @@ async function go(t) {
   $('#title').textContent = TITLES[t];
   document.body.classList.toggle('home', t === 'inicio');
   document.body.classList.toggle('in-session', t === 'sessao');
+  $('.tabbar [data-tab="dieta"]').hidden = ownPersonal();
+  if (t === 'dieta' && ownPersonal()) return go('inicio');
   view.onclick = null; view.onchange = null;
   await ({ alunos: renderAlunos, inicio: renderInicio, treino: renderTreino, dieta: renderDieta, progresso: renderProgresso, perfil: renderPerfil, sessao: renderSessao })[t]();
   window.scrollTo(0, 0);
@@ -210,14 +219,14 @@ async function renderInicio() {
     <div class="tiles">
       ${isPersonal() && !viewingOther() ? tile('alunos', 'alunos', 'Meus alunos') : ''}
       ${tile('treino', 'treino', 'Treinos')}
-      ${tile('dieta', 'dieta', 'Dieta')}
-      ${tile('refeicao', 'foto', 'Registrar refeição')}
+      ${ownPersonal() ? '' : tile('dieta', 'dieta', 'Dieta')}
+      ${ownPersonal() ? '' : tile('refeicao', 'foto', 'Registrar refeição')}
       ${tile('progresso', 'progresso', viewingOther() ? 'Progresso' : 'Meu progresso')}
       ${isPersonal() && !viewingOther() ? '' : tile('avaliacao', 'avaliacao', 'Avaliações')}
       ${tile('perfil', 'perfil', 'Perfil')}
     </div>
     <div class="mini-stats">
-      <div><b>${kcalToday}${t ? `<small> / ${t.kcal}</small>` : ''}</b><span>kcal hoje</span></div>
+      ${ownPersonal() ? '' : `<div><b>${kcalToday}${t ? `<small> / ${t.kcal}</small>` : ''}</b><span>kcal hoje</span></div>`}
       <div><b>${monthSessions}</b><span>treinos no mês</span></div>
     </div>
   `;
@@ -1076,9 +1085,9 @@ async function renderProgresso() {
       <h3>Registrar medidas</h3>
       <div class="grid2">
         <label>Data<input id="w-date" type="date" value="${dateKey()}" max="${dateKey()}" /></label>
-        <label>Peso (kg)<input id="w-kg" type="number" inputmode="decimal" step="0.1" placeholder="${esc(profile.weight || '')}" /></label>
-        <label>% gordura (opc.)<input id="w-fat" type="number" inputmode="decimal" step="0.1" /></label>
-        <label>Cintura cm (opc.)<input id="w-waist" type="number" inputmode="decimal" step="0.5" /></label>
+        <label>Peso (kg)<input id="w-kg" type="text" inputmode="decimal" placeholder="${esc(profile.weight || 'ex.: 72.5')}" /></label>
+        <label>% gordura (opc.)<input id="w-fat" type="text" inputmode="decimal" placeholder="ex.: 18.5" /></label>
+        <label>Cintura cm (opc.)<input id="w-waist" type="text" inputmode="decimal" placeholder="ex.: 82" /></label>
       </div>
       <button class="btn primary block" data-act="saveW">Salvar medidas</button>
     </section>
@@ -1117,9 +1126,9 @@ async function renderProgresso() {
   delegate(view, {
     saveW: async () => {
       const date = $('#w-date').value || dateKey();
-      const kg = +$('#w-kg').value;
+      const kg = parseNum($('#w-kg').value);
       if (!(kg > 20 && kg < 400)) return toast('Informe um peso válido.');
-      await db.put('weights', { id: date, date, kg, fat: +$('#w-fat').value || null, waist: +$('#w-waist').value || null });
+      await db.put('weights', { id: date, date, kg, fat: parseNum($('#w-fat').value) || null, waist: parseNum($('#w-waist').value) || null });
       const latest = (await db.all('weights')).sort((a, b) => b.date.localeCompare(a.date))[0];
       if (latest.date === date) { profile.weight = kg; await db.put('kv', profile); }
       toast('Medidas salvas! Metas da dieta atualizadas.');
@@ -1140,8 +1149,9 @@ async function renderPerfil() {
   const t = calcTargets(p);
   const opt = (obj, cur) => Object.entries(obj).map(([k, v]) => `<option value="${k}" ${cur === k ? 'selected' : ''}>${v.label}</option>`).join('');
 
+  const short = ownPersonal(); // cadastro do personal: só dados básicos
   view.innerHTML = `
-    ${t ? `
+    ${short ? '' : t ? `
     <section class="card targets">
       <h3>Suas metas diárias</h3>
       <div class="tgrid">
@@ -1164,18 +1174,19 @@ async function renderPerfil() {
           <option value="f" ${p.sex === 'f' ? 'selected' : ''}>Feminino</option>
         </select></label>
         <label>Idade<input id="p-age" type="number" inputmode="numeric" value="${esc(p.age)}" /></label>
-        <label>Altura (cm)<input id="p-height" type="number" inputmode="numeric" value="${esc(p.height)}" /></label>
-        <label>Peso (kg)<input id="p-weight" type="number" inputmode="decimal" step="0.1" value="${esc(p.weight)}" /></label>
+        <label>Altura (m)<input id="p-height" type="text" inputmode="decimal" placeholder="ex.: 1.80" value="${esc(fmtHeightM(p.height))}" /></label>
+        <label>Peso (kg)<input id="p-weight" type="text" inputmode="decimal" placeholder="ex.: 72.5" value="${esc(fmtNumIn(p.weight))}" /></label>
       </div>
+      ${short ? '' : `
       <label>Nível de atividade<select id="p-activity"><option value="">—</option>${opt(ACTIVITY, p.activity)}</select></label>
       <label>Objetivo<select id="p-goal"><option value="">—</option>${opt(GOALS, p.goal)}</select></label>
-      <label>Lembrar de finalizar o treino após (minutos)<input id="p-remind" type="number" inputmode="numeric" min="15" step="5" value="${esc(p.remindMin || 90)}" /></label>
-      ${viewingOther() ? '' : `<label>Tema<select id="p-theme">
+      <label>Lembrar de finalizar o treino após (minutos)<input id="p-remind" type="number" inputmode="numeric" min="15" step="5" value="${esc(p.remindMin || 90)}" /></label>`}
+      ${viewingOther() || short ? '' : `<label>Tema<select id="p-theme">
         <option value="auto" ${themePref() === 'auto' ? 'selected' : ''}>Automático (igual ao celular)</option>
         <option value="light" ${themePref() === 'light' ? 'selected' : ''}>☀️ Claro</option>
         <option value="dark" ${themePref() === 'dark' ? 'selected' : ''}>🌙 Noturno</option>
       </select></label>`}
-      <button class="btn primary block" data-act="save">Salvar e calcular dieta</button>
+      <button class="btn primary block" data-act="save">${short ? 'Salvar' : 'Salvar e calcular dieta'}</button>
     </section>
 
     ${viewingOther() ? '' : accountCard()}
@@ -1208,20 +1219,27 @@ async function renderPerfil() {
   delegate(view, {
     ...accountHandlers(),
     save: async () => {
-      const v = (id) => $(id).value.trim();
+      const v = (id) => $(id)?.value.trim() ?? '';
       const prevWeight = p.weight;
+      const height = parseHeightCm(v('#p-height'));
+      const weight = parseNum(v('#p-weight'));
+      if (!v('#p-name')) return toast('Informe o nome.');
+      if (v('#p-height') && !(height >= 100 && height <= 250)) return toast('Altura inválida. Use metros, ex.: 1.80');
+      if (v('#p-weight') && !(weight >= 20 && weight <= 400)) return toast('Peso inválido. Ex.: 72.5');
       Object.assign(p, {
-        name: v('#p-name'), sex: v('#p-sex'), age: +v('#p-age') || '', height: +v('#p-height') || '',
-        weight: +v('#p-weight') || '', activity: v('#p-activity'), goal: v('#p-goal'),
-        remindMin: Math.max(15, +v('#p-remind') || 90),
+        name: v('#p-name'), sex: v('#p-sex'), age: +v('#p-age') || '', height,
+        weight: weight > 0 ? Math.round(weight * 10) / 10 : '',
       });
-      if (!calcTargets(p)) return toast('Preencha sexo, idade, altura, peso, atividade e objetivo.');
+      if (!short) {
+        Object.assign(p, { activity: v('#p-activity'), goal: v('#p-goal'), remindMin: Math.max(15, +v('#p-remind') || 90) });
+        if (!calcTargets(p)) return toast('Preencha sexo, idade, altura, peso, atividade e objetivo.');
+      }
       await db.put('kv', p);
       if (p.weight && p.weight !== prevWeight && !(await db.get('weights', dateKey()))) {
         await db.put('weights', { id: dateKey(), date: dateKey(), kg: p.weight, fat: null, waist: null });
       }
       if (!viewingOther()) me.name = p.name;
-      toast('Perfil salvo! Dieta calculada.');
+      toast(short ? 'Perfil salvo!' : 'Perfil salvo! Dieta calculada.');
       renderPerfil();
     },
     export: async () => {
