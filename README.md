@@ -33,8 +33,12 @@ cadastrado pelo personal, use **link do YouTube**.
 - **Treinos com IA:** o perfil do aluno tem o nível (iniciante / já treina / atleta). Em Treinos → "✨ Montar com IA",
   a IA monta as fichas pelo nível, objetivo, dias por semana, tempo, local e limitações; a pessoa revisa antes de salvar
   (função [api/generate-workouts.js](api/generate-workouts.js); não envia nome nem e-mail).
-- **Alimentação:** metas calculadas pelo perfil/objetivo, plano diário com gramas (base TACO),
-  registro de refeições com foto + **análise por IA** (Claude), água.
+- **Alimentação:** metas calculadas pelo perfil/objetivo, plano diário com gramas (base TACO; cada refeição do plano
+  abre ao tocar), água. **Registrar refeição:** foto da balança com o peso total + um alimento por linha com os gramas
+  ("Arroz 150 g"). Alimentos da tabela TACO são calculados no aparelho; os outros (e a leitura do visor da balança)
+  vão para a IA. O app compara a soma dos alimentos com o peso da balança.
+- **Meta diária:** a Dieta mostra quanto falta / faltou para bater as calorias do dia; no Progresso, o gráfico de 14 dias
+  pinta cada dia (verde = batida ±10%, vermelho listrado = abaixo, laranja = acima) e conta os dias sem meta batida.
 - **Progresso:** peso, % gordura, cintura, calorias de 14 dias, evolução de carga, semana em círculos.
 - **Visual:** paleta `#7D4A9B` / `#0C3269` / `#F0EDF4`, modo claro e noturno.
 
@@ -89,9 +93,10 @@ Ou só o site (sem a análise por IA): `python -m http.server 8080` e abra http:
 
 ---
 
-## Análise de foto com IA
+## Cálculo da refeição com IA
 
-A foto é enviada para a função [api/analyze-meal.js](api/analyze-meal.js) na Vercel, que:
+Só o que não está na tabela TACO (e a foto da balança, se o peso não foi digitado) vai para a função
+[api/analyze-meal.js](api/analyze-meal.js) na Vercel, que:
 - só aceita usuários logados (valida o token do Firebase);
 - guarda a chave da Anthropic no servidor (nunca vai para o navegador);
 - usa o modelo `claude-opus-5-5` com saída estruturada (JSON) e fallback automático em caso de recusa;
@@ -133,7 +138,8 @@ Recomendações no console (não dá para fazer pelo código):
 | `db.js` | Firestore (dados, com cache offline) + IndexedDB (fotos/vídeos locais) |
 | `firebase-config.js` | Configuração do seu projeto Firebase |
 | `firestore.rules` | Regras de segurança (isolamento entre tenants) |
-| `api/analyze-meal.js` | Função da Vercel que chama o Claude |
+| `api/analyze-meal.js` | Função da Vercel: lê a balança e calcula alimentos fora da tabela (Claude) |
+| `api/generate-workouts.js` | Função da Vercel: monta treinos com IA |
 | `nutrition.js`, `charts.js` | Cálculo da dieta e gráficos |
 | `sw.js`, `manifest.json`, `icon.svg` | PWA (instalação e offline) |
 

@@ -99,6 +99,51 @@ export function sumItems(items) {
   );
 }
 
+/* ---------- Descrição "alimento + gramas" → itens ---------- */
+const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]/g, ' ');
+const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'com', 'sem', 'e', 'a', 'o', 'no', 'na', 'em', 'ao']);
+const FOOD_TOKENS = FOODS.map((f) => ({ f, t: norm(f.name).split(/\s+/).filter(Boolean) }));
+
+/** Acha o alimento da tabela cujo nome contém todas as palavras digitadas (ex.: "frango grelhado"). */
+export function matchFood(text) {
+  const q = norm(text).split(/\s+/).filter((w) => w.length >= 2 && !STOP.has(w) && !/^\d/.test(w));
+  if (!q.length) return null;
+  let best = null;
+  for (const { f, t } of FOOD_TOKENS) {
+    const ok = q.every((w) => t.some((n) => n.startsWith(w) || (w.length >= 4 && w.startsWith(n) && n.length >= 3)));
+    if (ok && (!best || t.length < best.t.length)) best = { f, t }; // o nome mais simples ganha
+  }
+  return best?.f || null;
+}
+
+/**
+ * "Arroz 120 g\nFrango grelhado 150g; feijão 80g" → [{ text, name, grams }].
+ * grams = null quando a linha não tem um peso em gramas (ex.: "2 ovos").
+ */
+export function parseFoodLines(text) {
+  return String(text || '')
+    .split(/\n|;|,(?!\d)/)
+    .map((l) => l.trim().replace(/^[-•*]\s*/, ''))
+    .filter(Boolean)
+    .map((line) => {
+      const m = line.match(/(\d+(?:[.,]\d+)?)\s*(?:g|gr|grs|gramas?)\b/i) || line.match(/(\d+(?:[.,]\d+)?)\s*(kg)\b/i);
+      let grams = null;
+      if (m) grams = parseFloat(m[1].replace(',', '.')) * (m[2]?.toLowerCase() === 'kg' ? 1000 : 1);
+      const name = m ? line.replace(m[0], '').replace(/\s*[-:=]\s*$|^\s*[-:=]\s*/g, '').replace(/\s+de\s*$/i, '').trim() : line;
+      return { text: line, name: name || line, grams: grams > 0 ? Math.round(grams) : null };
+    });
+}
+
+/** Situação das calorias do dia em relação à meta (faixa de ±10%). */
+export function kcalStatus(kcal, target) {
+  if (!target) return { key: 'none', diff: 0 };
+  if (!(kcal > 0)) return { key: 'none', diff: -target };
+  const diff = Math.round(kcal - target);
+  if (kcal < target * 0.9) return { key: 'under', diff };
+  if (kcal > target * 1.1) return { key: 'over', diff };
+  return { key: 'ok', diff };
+}
+
 const r1 = (n) => Math.round(n * 10) / 10;
 const r5 = (n) => Math.round(n / 5) * 5;
 

@@ -1,6 +1,6 @@
 import { db, uid, saveBlob, blobUrl, getBlob, delBlob, STORES, setDataOwner, dataOwner, setWriteErrorHandler } from './db.js';
 import * as acct from './auth.js';
-import { ACTIVITY, GOALS, FOODS, SLOTS, calcTargets, buildPlan, food, itemFromFood, sumItems } from './nutrition.js';
+import { ACTIVITY, GOALS, FOODS, SLOTS, calcTargets, buildPlan, food, itemFromFood, sumItems, matchFood, parseFoodLines, kcalStatus } from './nutrition.js';
 import { lineChart, barChart, dataTable } from './charts.js';
 
 /* ---------------- utilidades ---------------- */
@@ -931,6 +931,7 @@ async function renderSessao(tk = navToken) {
    DIETA
    ========================================================= */
 let dietDate = dateKey();
+const openPlan = new Set(); // refeições do plano sugerido abertas pelo usuário
 
 async function renderDieta(tk = navToken) {
   const profile = await getProfile();
@@ -962,6 +963,13 @@ async function renderDieta(tk = navToken) {
     </div>`;
   };
 
+  const isToday = dietDate === dateKey();
+  const st = kcalStatus(total.kcal, targets.kcal);
+  const dayStatus = st.key === 'ok' ? `<p class="check ok">✅ Meta de calorias batida ${isToday ? 'hoje' : 'neste dia'}.</p>`
+    : st.key === 'over' ? `<p class="check warn">⚠️ ${st.diff} kcal acima da meta.</p>`
+    : isToday ? (meals.length ? `<p class="check under">⏳ Faltam <b>${-st.diff} kcal</b> para bater a meta de hoje.</p>` : '')
+    : `<p class="check under">❌ Meta não batida: ${meals.length ? `faltaram <b>${-st.diff} kcal</b>` : 'nenhuma refeição registrada'} neste dia.</p>`;
+
   if (isStale(tk)) return;
   view.innerHTML = `
     <div class="datebar">
@@ -974,6 +982,7 @@ async function renderDieta(tk = navToken) {
         <div><span class="big">${Math.round(total.kcal)}</span><span class="muted"> / ${targets.kcal} kcal</span></div>
         <span class="muted small">${GOALS[profile.goal].label}</span>
       </div>
+      ${dayStatus}
       ${meter('Calorias', total.kcal, targets.kcal, 'kcal')}
       ${meter('Proteína', total.p, targets.protein, 'g')}
       ${meter('Carboidrato', total.c, targets.carbs, 'g')}
@@ -994,22 +1003,25 @@ async function renderDieta(tk = navToken) {
         <div class="grow">
           <div class="row between"><b>${esc(SLOTS[m.slot]?.label || 'Outra')}</b><span class="muted small">${esc(m.time)}</span></div>
           <p class="small">${esc(m.items.map((i) => i.name).join(', ') || m.note || '—')}</p>
-          <p class="small muted">${Math.round(t.kcal)} kcal · P ${n1(t.p)} · C ${n1(t.c)} · G ${n1(t.f)}</p>
+          <p class="small muted">${Math.round(t.kcal)} kcal · P ${n1(t.p)} · C ${n1(t.c)} · G ${n1(t.f)}${+m.scaleTotal ? ` · ⚖️ ${Math.round(+m.scaleTotal)} g` : ''}</p>
           <div class="row gap"><button class="chip" data-act="editMeal" data-id="${m.id}">Editar</button><button class="chip danger" data-act="delMeal" data-id="${m.id}">Excluir</button></div>
         </div>
       </section>`; }).join('')}
 
     <div class="row between"><h2 class="section">Plano sugerido</h2><button class="chip" data-act="vary">🔄 Outras opções</button></div>
-    <p class="muted small">Calculado para ${targets.kcal} kcal · P ${targets.protein}g · C ${targets.carbs}g · G ${targets.fat}g. Pesos dos alimentos já prontos (cozidos).</p>
+    <p class="muted small">Calculado para ${targets.kcal} kcal · P ${targets.protein}g · C ${targets.carbs}g · G ${targets.fat}g. Pesos dos alimentos já prontos (cozidos). Toque numa refeição para ver as opções.</p>
     ${plan.map((p) => `
-      <section class="card">
-        <div class="row between"><h3>${p.label}</h3><span class="muted small">${Math.round(p.total.kcal)} kcal</span></div>
+      <details class="card plan-card" data-slot="${p.slot}" ${openPlan.has(p.slot) ? 'open' : ''}>
+        <summary><h3>${p.label}</h3><span class="muted small">${Math.round(p.total.kcal)} kcal</span><span class="chev" aria-hidden="true">▾</span></summary>
         <ul class="plan">${p.items.map((i) => `<li><span>${esc(i.name)}</span><b>${esc(i.grams)} g</b></li>`).join('')}</ul>
         <p class="small muted">P ${n1(p.total.p)}g · C ${n1(p.total.c)}g · G ${n1(p.total.f)}g</p>
         <button class="chip" data-act="logPlan" data-slot="${p.slot}">✓ Comi isso</button>
-      </section>`).join('')}
+      </details>`).join('')}
   `;
 
+  for (const d of view.querySelectorAll('details.plan-card')) {
+    d.addEventListener('toggle', () => { if (d.open) openPlan.add(d.dataset.slot); else openPlan.delete(d.dataset.slot); });
+  }
   delegate(view, {
     prev: () => { dietDate = addDays(dietDate, -1); renderDieta(); },
     next: () => { if (dietDate < dateKey()) { dietDate = addDays(dietDate, 1); renderDieta(); } },
@@ -1025,7 +1037,8 @@ async function renderDieta(tk = navToken) {
     vary: async () => { variants[dietDate] = (variants[dietDate] || 0) + 1; await db.put('kv', variants); renderDieta(); },
     logPlan: async (d) => {
       const p = plan.find((x) => x.slot === d.slot);
-      editMeal({ id: uid(), date: dietDate, slot: p.slot, time: nowTime(), items: structuredClone(p.items), note: '', photoId: null }, profile);
+      const desc = p.items.map((i) => `${i.name} ${i.grams} g`).join('\n');
+      editMeal({ id: uid(), date: dietDate, slot: p.slot, time: nowTime(), items: p.items.map((i) => ({ ...i, fromDesc: true })), desc, calcDesc: desc, scaleTotal: null, note: '', photoId: null }, profile);
     },
   });
 }
@@ -1035,9 +1048,22 @@ function guessSlot() {
   return h < 10 ? 'cafe' : h < 15 ? 'almoco' : h < 18 ? 'lanche' : 'jantar';
 }
 
-async function editMeal(m, profile) {
+async function editMeal(m, profile, msg = '') {
   const photo = m.photoId ? await blobUrl(m.photoId) : null;
+  m.desc ??= '';
   const t = sumItems(m.items);
+  const itemsG = m.items.reduce((a, i) => a + (+i.grams || 0), 0);
+  const scale = +m.scaleTotal || 0;
+  const gap = scale ? scale - itemsG : 0;
+  const tol = Math.max(10, scale * 0.05);
+  const scaleCheck = !scale || !m.items.length ? ''
+    : Math.abs(gap) <= tol
+      ? `<p class="check ok">✅ Alimentos somam ${Math.round(itemsG)} g — confere com a balança (${scale} g).</p>`
+      : gap > 0
+        ? `<p class="check warn">⚠️ Alimentos somam ${Math.round(itemsG)} g, mas a balança marca ${scale} g: faltam <b>${Math.round(gap)} g</b> sem descrição.</p>`
+        : `<p class="check warn">⚠️ Alimentos somam ${Math.round(itemsG)} g, <b>${Math.round(-gap)} g a mais</b> que a balança (${scale} g). Confira os gramas.</p>`;
+  const stale = m.items.some((i) => i.fromDesc) && m.desc.trim() !== (m.calcDesc || '').trim();
+
   const body = openSheet('Refeição', `
     <div class="grid2">
       <label>Refeição<select id="m-slot">
@@ -1046,35 +1072,45 @@ async function editMeal(m, profile) {
       </select></label>
       <label>Horário<input id="m-time" type="time" value="${esc(m.time)}" /></label>
     </div>
-    ${photo ? `<img src="${photo}" class="media" alt="Foto da refeição" />` : ''}
-    <div class="row gap wrap">
-      <label class="btn ghost file">📷 Tirar foto<input type="file" accept="image/*" capture="environment" id="m-cam" hidden /></label>
-      <label class="btn ghost file">🖼 Galeria<input type="file" accept="image/*" id="m-gal" hidden /></label>
-      ${photo ? `<button class="btn primary" data-act="ai">✨ Analisar foto com IA</button>` : ''}
-    </div>
-    ${photo ? `<label>Dica para a IA (opcional)<input id="m-hint" placeholder="ex.: arroz integral, frango sem pele, 1 colher de azeite" /></label>` : ''}
-    <p id="ai-status" class="hint" hidden></p>
 
-    <h3 class="section">Alimentos</h3>
-    ${m.items.length ? '' : '<p class="muted small">Adicione os alimentos pela foto (IA) ou pela tabela abaixo.</p>'}
+    <h3 class="section">1. Foto da balança</h3>
+    <p class="muted small">Coloque o prato na balança, aperte <b>TARA</b> (zerar) e sirva: o visor mostra só o peso da comida. Tire a foto com o visor aparecendo.</p>
+    ${photo ? `<img src="${photo}" class="media" alt="Foto da balança com a refeição" />` : ''}
+    <div class="row gap wrap">
+      <label class="btn ghost file">📷 ${photo ? 'Trocar foto' : 'Tirar foto'}<input type="file" accept="image/*" capture="environment" id="m-cam" hidden /></label>
+      <label class="btn ghost file">🖼 Galeria<input type="file" accept="image/*" id="m-gal" hidden /></label>
+    </div>
+    <label>Peso total na balança (g)
+      <input id="m-total" type="text" inputmode="decimal" value="${scale || ''}" placeholder="${photo ? 'vazio = a IA lê o visor da foto' : 'ex.: 450'}" /></label>
+
+    <h3 class="section">2. Quanto tem de cada alimento?</h3>
+    <label>Um alimento por linha, com os gramas
+      <textarea id="m-desc" rows="4" placeholder="Arroz branco 150 g&#10;Feijão 100 g&#10;Frango grelhado 120 g&#10;Salada 80 g">${esc(m.desc)}</textarea></label>
+    <button class="btn primary block" data-act="calc">🧮 Calcular calorias</button>
+    <p id="ai-status" class="hint" ${msg ? '' : 'hidden'}>${esc(msg)}</p>
+    ${stale ? '<p class="check warn">✏️ A descrição mudou — toque em <b>Calcular calorias</b> de novo.</p>' : ''}
+
+    <h3 class="section">3. Resultado</h3>
+    ${m.items.length ? '' : '<p class="muted small">Descreva os alimentos acima e toque em Calcular. Os alimentos da tabela TACO são calculados no aparelho; os outros, pela IA.</p>'}
     <ul class="items">
       ${m.items.map((i, idx) => `
         <li>
-          <div class="grow"><b>${esc(i.name)}</b><br><small class="muted">${Math.round(i.kcal)} kcal · P ${n1(i.p)} · C ${n1(i.c)} · G ${n1(i.f)}</small></div>
+          <div class="grow"><b>${esc(i.name)}</b><br><small class="muted">${Math.round(+i.kcal || 0)} kcal · P ${n1(+i.p || 0)} · C ${n1(+i.c || 0)} · G ${n1(+i.f || 0)}</small></div>
           <input type="number" inputmode="numeric" class="grams" data-idx="${idx}" value="${esc(i.grams)}" aria-label="Gramas" /><span class="small">g</span>
           <button class="icon-btn" data-act="rm" data-idx="${idx}" aria-label="Remover">✕</button>
         </li>`).join('')}
     </ul>
     <p class="total"><b>Total:</b> ${Math.round(t.kcal)} kcal · P ${n1(t.p)}g · C ${n1(t.c)}g · G ${n1(t.f)}g</p>
+    ${scaleCheck}
 
-    <div class="add-food">
-      <input id="f-q" list="foods-dl" placeholder="Buscar alimento da tabela..." />
-      <input id="f-g" type="number" inputmode="numeric" placeholder="g" value="100" />
-      <button class="btn ghost" data-act="addFood">+</button>
-    </div>
-    <datalist id="foods-dl">${FOODS.map((f) => `<option value="${esc(f.name)}">`).join('')}</datalist>
     <details class="manual">
-      <summary>Adicionar item manualmente (rótulo/embalagem)</summary>
+      <summary>Adicionar da tabela ou do rótulo da embalagem</summary>
+      <div class="add-food">
+        <input id="f-q" list="foods-dl" placeholder="Buscar alimento da tabela..." />
+        <input id="f-g" type="number" inputmode="numeric" placeholder="g" value="100" />
+        <button class="btn ghost" data-act="addFood">+</button>
+      </div>
+      <datalist id="foods-dl">${FOODS.map((f) => `<option value="${esc(f.name)}">`).join('')}</datalist>
       <label>Nome<input id="x-name" /></label>
       <div class="grid3">
         <label>Gramas<input id="x-g" type="number" inputmode="decimal" /></label>
@@ -1083,7 +1119,7 @@ async function editMeal(m, profile) {
         <label>Carbo<input id="x-c" type="number" inputmode="decimal" /></label>
         <label>Gordura<input id="x-f" type="number" inputmode="decimal" /></label>
       </div>
-      <button class="btn ghost block" data-act="addManual">Adicionar item</button>
+      <button class="btn ghost block" data-act="addManual">Adicionar item do rótulo</button>
     </details>
     <label>Observação<input id="m-note" value="${esc(m.note)}" /></label>
     <button class="btn primary block" data-act="save">Salvar refeição</button>
@@ -1093,6 +1129,9 @@ async function editMeal(m, profile) {
     m.slot = $('#m-slot', body).value;
     m.time = $('#m-time', body).value || nowTime();
     m.note = $('#m-note', body).value.trim();
+    m.desc = $('#m-desc', body).value;
+    const tot = parseNum($('#m-total', body).value);
+    m.scaleTotal = tot > 0 && tot < 20000 ? Math.round(tot) : null;
   };
 
   body.onchange = async (e) => {
@@ -1118,6 +1157,8 @@ async function editMeal(m, profile) {
         Object.assign(it, { grams: g, kcal: Math.round(it.kcal * k), p: r1(it.p * k), c: r1(it.c * k), f: r1(it.f * k) });
       }
       editMeal(m, profile);
+    } else if (el.id === 'm-total') {
+      read(); editMeal(m, profile);
     }
   };
 
@@ -1138,32 +1179,66 @@ async function editMeal(m, profile) {
       m.items.push({ name, grams: v('#x-g'), kcal: v('#x-k'), p: v('#x-p'), c: v('#x-c'), f: v('#x-f') });
       editMeal(m, profile);
     },
-    ai: async (d, btn) => {
-      if (!navigator.onLine) return toast('Sem internet — registre os alimentos manualmente.');
+    calc: async (d, btn) => {
       read();
+      const lines = parseFoodLines(m.desc);
+      const needScale = !m.scaleTotal && m.photoId;
+      if (!lines.length && !needScale) return toast('Escreva os alimentos e os gramas (um por linha).');
       const status = $('#ai-status', body);
-      status.hidden = false; status.textContent = '✨ Analisando a foto... isso pode levar alguns segundos.';
-      btn.disabled = true;
-      try {
-        const photoBlob = await getBlob(m.photoId);
-        if (!photoBlob) throw new Error('A foto não está neste aparelho.');
-        const small = await compressImage(photoBlob, 1024, 0.85);
-        const b64 = await blobToBase64(small);
-        const { analyzeMealPhoto } = await import('./ai.js');
-        const r = await analyzeMealPhoto(b64, 'image/jpeg', $('#m-hint', body)?.value.trim());
-        if (!r.itens.length) { status.textContent = r.descricao || 'Nenhum alimento identificado.'; btn.disabled = false; return; }
-        m.items.push(...r.itens);
-        if (!m.note) m.note = r.descricao;
-        editMeal(m, profile);
-        toast('Itens estimados pela IA — confira e ajuste os gramas se precisar.', 4000);
-      } catch (err) {
-        status.textContent = '⚠️ ' + (err.message || 'Falha na análise.');
-        btn.disabled = false;
+      const extra = m.items.filter((i) => !i.fromDesc); // itens da tabela/rótulo continuam
+      const gramsOf = (arr) => arr.reduce((a, i) => a + (+i.grams || 0), 0);
+
+      // 1) No aparelho: linhas com gramas e alimento da tabela TACO.
+      const slots = lines.map((l) => {
+        const f = l.grams ? matchFood(l.name) : null;
+        return f ? { ...itemFromFood(f, l.grams), fromDesc: true } : null;
+      });
+      let pending = lines.map((l, i) => ({ l, i })).filter((x) => !slots[x.i]);
+      // Uma linha sem gramas + peso da balança conhecido: ela fica com o que sobra.
+      if (m.scaleTotal && pending.length === 1 && !pending[0].l.grams) {
+        const f = matchFood(pending[0].l.name);
+        const rest = Math.round(m.scaleTotal - gramsOf(extra) - gramsOf(slots.filter(Boolean)));
+        if (f && rest > 0) { slots[pending[0].i] = { ...itemFromFood(f, rest), fromDesc: true }; pending = []; }
       }
+
+      // 2) O resto (alimentos fora da tabela, quantidades em unidades, leitura do visor) vai para a IA.
+      let note = '';
+      if (pending.length || needScale) {
+        if (!navigator.onLine) {
+          note = pending.length
+            ? `⚠️ Sem internet: não calculei ${pending.map((x) => `"${x.l.text}"`).join(', ')}. Use a tabela/rótulo abaixo ou tente com internet.`
+            : '⚠️ Sem internet para ler a balança — digite o peso total.';
+        } else {
+          status.hidden = false; status.textContent = '✨ Calculando com a IA... isso pode levar alguns segundos.';
+          btn.disabled = true;
+          try {
+            let image = null;
+            const photoBlob = m.photoId ? await getBlob(m.photoId) : null;
+            if (photoBlob) image = await blobToBase64(await compressImage(photoBlob, 1024, 0.85));
+            const { analyzeMeal } = await import('./ai.js');
+            const r = await analyzeMeal({
+              image, foods: pending.map((x) => x.l.text), total: m.scaleTotal || 0,
+              known: gramsOf(extra) + gramsOf(slots.filter(Boolean)),
+            });
+            if (!m.scaleTotal && r.pesoBalanca > 0) m.scaleTotal = r.pesoBalanca;
+            const aiItems = (r.itens || []).map((i) => ({ ...i, fromDesc: true, ai: true }));
+            if (aiItems.length === pending.length) pending.forEach((x, k) => { slots[x.i] = aiItems[k]; });
+            else slots.push(...aiItems);
+            note = pending.length ? '✨ Itens fora da tabela calculados pela IA — confira os gramas.' : '';
+            if (needScale) note += (note ? ' ' : '') + (r.pesoBalanca > 0 ? `⚖️ A IA leu ${r.pesoBalanca} g na balança.` : '⚠️ Não consegui ler o visor da balança — digite o peso total.');
+          } catch (err) {
+            note = `⚠️ ${err.message || 'Falha na IA.'}${pending.length ? ` Não calculados: ${pending.map((x) => `"${x.l.text}"`).join(', ')} — use a tabela/rótulo abaixo.` : ''}`;
+          }
+        }
+      }
+      m.items = [...slots.filter(Boolean), ...extra];
+      m.calcDesc = m.desc;
+      editMeal(m, profile, note);
     },
     save: async () => {
       read();
-      if (!m.items.length && !m.photoId) return toast('Adicione ao menos um alimento ou uma foto.');
+      if (m.desc.trim() && m.desc.trim() !== (m.calcDesc || '').trim()) return toast('Toque em "Calcular calorias" antes de salvar.');
+      if (!m.items.length) return toast('Descreva os alimentos com os gramas e toque em Calcular.');
       await db.put('meals', m); closeSheet(); toast('Refeição salva!'); renderDieta();
     },
   });
@@ -1184,8 +1259,24 @@ async function renderProgresso(tk = navToken) {
 
   // kcal por dia (últimos 14 dias)
   const days = Array.from({ length: 14 }, (_, i) => addDays(dateKey(), i - 13));
-  const kcalByDay = days.map((d) => ({ label: fmtDate(d), value: Math.round(sumItems(meals.filter((m) => m.date === d).flatMap((m) => m.items)).kcal) }));
+  const STATUS_TXT = { ok: '✅ Meta batida', under: '❌ Abaixo da meta', over: '⚠️ Acima da meta', none: 'Sem registro' };
+  const kcalByDay = days.map((d) => {
+    const value = Math.round(sumItems(meals.filter((m) => m.date === d).flatMap((m) => m.items)).kcal);
+    const st = kcalStatus(value, targets?.kcal);
+    const isToday = d === dateKey();
+    const label = isToday ? 'Hoje' : fmtDate(d);
+    if (!targets) return { label, value };
+    const detail = st.key === 'none' ? (isToday ? 'Nada registrado ainda' : 'Sem registro — meta não batida')
+      : st.key === 'under' ? `${STATUS_TXT.under}: ${isToday ? 'faltam' : 'faltaram'} ${-st.diff} kcal`
+      : st.key === 'over' ? `${STATUS_TXT.over}: +${st.diff} kcal` : STATUS_TXT.ok;
+    return { label, value, cls: st.key === 'none' ? '' : st.key, detail, key: st.key, diff: st.diff, isToday };
+  });
   const loggedDays = kcalByDay.filter((d) => d.value > 0);
+  // Dias encerrados (sem contar hoje) desde o 1º registro: quantos bateram a meta.
+  const firstLogged = kcalByDay.findIndex((d) => d.value > 0);
+  const closedDays = firstLogged < 0 ? [] : kcalByDay.slice(firstLogged).filter((d) => !d.isToday);
+  const hitDays = closedDays.filter((d) => d.key === 'ok').length;
+  const missDays = closedDays.filter((d) => d.key === 'under' || d.key === 'none').length;
   const avgKcal = loggedDays.length ? Math.round(loggedDays.reduce((a, d) => a + d.value, 0) / loggedDays.length) : 0;
 
   // exercícios disponíveis
@@ -1237,8 +1328,18 @@ async function renderProgresso(tk = navToken) {
 
     <section class="card">
       <div class="row between"><h3>Calorias — 14 dias</h3>${avgKcal ? `<span class="badge">média ${avgKcal} kcal</span>` : ''}</div>
+      ${targets && closedDays.length ? `<p class="check ${missDays ? 'under' : 'ok'}">${missDays
+        ? `❌ Meta <b>não batida em ${missDays} de ${closedDays.length} dia${closedDays.length > 1 ? 's' : ''}</b> · ✅ batida em ${hitDays}`
+        : `✅ Meta batida em todos os ${closedDays.length} dias`}</p>` : ''}
       <div id="c-kcal">${cKcal.html}</div>
-      ${dataTable(['Dia', 'kcal'], loggedDays.map((d) => [d.label, d.value]))}
+      ${targets ? `<div class="legend small">
+        <span><i class="sw ok"></i>Meta batida (±10%)</span>
+        <span><i class="sw under"></i>Abaixo da meta</span>
+        <span><i class="sw over"></i>Acima da meta</span>
+        <span><i class="sw tgt"></i>Meta ${targets.kcal} kcal</span>
+      </div>` : ''}
+      ${dataTable(targets ? ['Dia', 'kcal', 'Situação'] : ['Dia', 'kcal'], kcalByDay.filter((d) => d.value > 0 || (targets && firstLogged >= 0 && !d.isToday && kcalByDay.indexOf(d) > firstLogged)).reverse()
+        .map((d) => (targets ? [d.label, d.value, d.detail] : [d.label, d.value])))}
     </section>
 
     <section class="card">

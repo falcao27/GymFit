@@ -72,7 +72,8 @@ export function lineChart(points, { unit = '', fmt = (v) => v.toFixed(1), ariaLa
   };
 }
 
-/** Barras com linha de meta opcional (mesma escala — um único eixo). */
+/** Barras com linha de meta opcional (mesma escala — um único eixo).
+ *  Cada ponto pode ter `cls` (classe da barra: ok/under/over) e `detail` (texto extra no tooltip). */
 export function barChart(points, { target, unit = '', fmt = (v) => Math.round(v), ariaLabel = 'Gráfico' } = {}) {
   if (points.length === 0) return { html: '<p class="muted">Sem dados ainda.</p>', bind() {} };
   const vals = points.map((p) => p.value);
@@ -86,7 +87,10 @@ export function barChart(points, { target, unit = '', fmt = (v) => Math.round(v)
     const x0 = PAD.l + i * slot + 1, top = y(p.value), h = base - top;
     if (h <= 0) return '';
     const r = Math.min(4, h, bw / 2);
-    return `<path class="bar${target && p.value > target * 1.1 ? ' over' : ''}" d="M${x0},${base} V${top + r} Q${x0},${top} ${x0 + r},${top} H${x0 + bw - r} Q${x0 + bw},${top} ${x0 + bw},${top + r} V${base} Z"/>`;
+    const cls = p.cls ? ' ' + p.cls : (target && p.value > target * 1.1 ? ' over' : '');
+    const d = `M${x0},${base} V${top + r} Q${x0},${top} ${x0 + r},${top} H${x0 + bw - r} Q${x0 + bw},${top} ${x0 + bw},${top + r} V${base} Z`;
+    // Listras nas barras "abaixo da meta": não depende só da cor (daltonismo/impressão).
+    return `<path class="bar${cls}" d="${d}"/>${p.cls === 'under' ? `<path class="hatch" d="${d}" fill="url(#bar-hatch)"/>` : ''}`;
   }).join('');
   const xl = [[PAD.l, points[0].label, 'start']];
   if (points.length > 1) xl.push([W - PAD.r, points.at(-1).label, 'end']);
@@ -96,6 +100,8 @@ export function barChart(points, { target, unit = '', fmt = (v) => Math.round(v)
     : '';
   const html = `
     <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(ariaLabel)}">
+      <defs><pattern id="bar-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <line x1="0" y1="0" x2="0" y2="6" class="hatch-line"/></pattern></defs>
       ${axes(0, maxV, fmt, xl)}
       <line x1="${PAD.l}" x2="${W - PAD.r}" y1="${base}" y2="${base}" class="baseline"/>
       ${bars}${tLine}
@@ -113,7 +119,7 @@ export function barChart(points, { target, unit = '', fmt = (v) => Math.round(v)
         const p = points[i];
         const idx = points.slice(0, i + 1).filter((q) => base - y(q.value) > 0).length - 1;
         if (base - y(p.value) > 0 && els[idx]) els[idx].classList.add('active');
-        return `<b>${esc(p.label)}</b><br>${esc(fmt(p.value))}${unit}${target ? ` / meta ${esc(fmt(target))}${unit}` : ''}`;
+        return `<b>${esc(p.label)}</b><br>${esc(fmt(p.value))}${unit}${target ? ` / meta ${esc(fmt(target))}${unit}` : ''}${p.detail ? '<br>' + esc(p.detail) : ''}`;
       }, () => els.forEach((e) => e.classList.remove('active')));
     },
   };

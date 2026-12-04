@@ -18,6 +18,10 @@
   --warn: #f59e0b;
   --warn-ink: #2a1700;
   --danger: #c0264b;
+  /* Situação da meta diária (gráfico de calorias) — validado p/ daltonismo + listras */
+  --st-ok: #16a34a;
+  --st-under: #c0264b;
+  --st-over: #d97706;
   --shadow: 0 4px 18px rgb(12 50 105 / .08);
   --radius: 14px;
   color-scheme: light;
@@ -41,6 +45,9 @@
   --ok: #4ade80;
   --warn: #fbbf24;
   --danger: #fb7185;
+  --st-ok: #16a34a;
+  --st-under: #fb7185;
+  --st-over: #fbbf24;
   --shadow: none;
   color-scheme: dark;
 }
@@ -185,6 +192,11 @@ input[type="checkbox"] { width: 26px; height: 26px; accent-color: var(--accent);
 .chart .cross { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; }
 .chart .bar { fill: var(--accent); opacity: .85; }
 .chart .bar.over { fill: var(--warn); }
+.chart .bar.ok { fill: var(--st-ok); opacity: 1; }
+.chart .bar.under { fill: var(--st-under); opacity: 1; }
+.chart .bar.over { fill: var(--st-over); opacity: 1; }
+.chart .hatch { pointer-events: none; }
+.chart .hatch-line { stroke: var(--surface); stroke-width: 2.5; opacity: .55; }
 .chart .bar.active { opacity: 1; stroke: var(--text); stroke-width: 1; }
 .chart .target { stroke: var(--text); stroke-width: 1; stroke-dasharray: 4 3; opacity: .7; }
 .chart .hit { fill: transparent; }
@@ -463,3 +475,25 @@ button, a, label.btn, .tile, .wd, .chip, select { touch-action: manipulation; }
   border: 3px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite;
 }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Situação da meta (dieta / progresso) — texto na cor do texto; a cor vai só na borda */
+.check { margin: 8px 0; padding: 8px 10px; border-radius: 10px; font-size: 13px; border-left: 4px solid var(--line); background: var(--surface-2); color: var(--text); }
+.check.ok { border-left-color: var(--st-ok); }
+.check.warn { border-left-color: var(--st-over); }
+.check.under { border-left-color: var(--st-under); background: color-mix(in srgb, var(--st-under) 12%, var(--surface)); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--muted); margin: 6px 0 2px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend .sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.legend .sw.ok { background: var(--st-ok); }
+.legend .sw.under { background: repeating-linear-gradient(45deg, var(--st-under) 0 3px, color-mix(in srgb, var(--st-under) 45%, var(--surface)) 3px 5px); }
+.legend .sw.over { background: var(--st-over); }
+.legend .sw.tgt { height: 0; border-top: 2px dashed var(--text); border-radius: 0; opacity: .7; }
+
+/* Plano sugerido: cada refeição abre ao tocar */
+.plan-card > summary { list-style: none; display: flex; align-items: center; gap: 10px; cursor: pointer; touch-action: manipulation; }
+.plan-card > summary::-webkit-details-marker { display: none; }
+.plan-card > summary h3 { flex: 1; }
+.plan-card > summary .chev { color: var(--muted); font-size: 14px; transition: transform .2s; }
+.plan-card[open] > summary .chev { transform: rotate(180deg); }
+.plan-card[open] > summary { margin-bottom: 8px; }
+textarea { font: inherit; resize: vertical; }

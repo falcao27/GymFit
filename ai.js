@@ -22,9 +22,12 @@ async function callApi(path, body) {
   return data;
 }
 
-/** Foto da refeição → { descricao, itens: [{ name, grams, kcal, p, c, f }] } */
-export const analyzeMealPhoto = (base64, mediaType, hint = '') =>
-  callApi('/api/analyze-meal', { image: base64, mediaType, hint });
+/**
+ * Foto da balança (opcional) + alimentos descritos → { descricao, pesoBalanca, itens: [{ name, grams, kcal, p, c, f }] }
+ * foods: ["Frango frito 150 g", "2 ovos"]; total: peso da balança informado (g); known: gramas de itens já calculados.
+ */
+export const analyzeMeal = ({ image = null, mediaType = 'image/jpeg', foods = [], total = 0, known = 0 }) =>
+  callApi('/api/analyze-meal', { image, mediaType, foods, total, known });
 
 /** Perfil + preferências → { resumo, treinos: [{ name, day, exercises: [...] }] } */
 export const generateWorkouts = (params) => callApi('/api/generate-workouts', params);
