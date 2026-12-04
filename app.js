@@ -8,7 +8,7 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const dateKey = (d = new Date()) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const addDays = (key, n) => { const d = new Date(key + 'T12:00:00'); d.setDate(d.getDate() + n); return dateKey(d); };
-const fmtDate = (key) => { const [y, m, d] = key.split('-'); return `${d}/${m}`; };
+const fmtDate = (key) => { const [, m, d] = String(key).split('-'); return esc(`${d}/${m}`); }; // escapado: datas vêm do banco
 const fmtDateLong = (key) => new Date(key + 'T12:00:00').toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'short' });
 const n1 = (v) => (Math.round(v * 10) / 10).toLocaleString('pt-BR');
 const nowTime = () => new Date().toTimeString().slice(0, 5);
@@ -69,6 +69,7 @@ const blobToBase64 = (blob) => new Promise((res, rej) => {
 });
 
 const getProfile = async () => (await db.get('kv', 'profile')) || { id: 'profile' };
+const safeUrl = (u) => (/^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : ''); // só links http(s)
 const youtubeId = (url) => url?.match(/(?:youtu\.be\/|v=|shorts\/|embed\/)([\w-]{11})/)?.[1];
 
 /* ---------------- tema (claro / noturno) ---------------- */
@@ -317,14 +318,17 @@ async function renderTreino() {
       <div><b>${workouts.length}</b><span>fichas</span></div>
       <div><b>${sessions[0] ? fmtDate(sessions[0].date) : '—'}</b><span>último treino</span></div>
     </section>
-    <button class="btn primary block" data-act="new">+ Novo treino</button>
+    <div class="row gap">
+      <button class="btn primary grow" data-act="new">+ Novo treino</button>
+      ${ownPersonal() ? '' : '<button class="btn ai grow" data-act="ai">✨ Montar com IA</button>'}
+    </div>
     ${workouts.length ? '' : `<p class="empty">Cadastre sua primeira ficha (ex.: "Treino A — Peito e Tríceps") e adicione os exercícios com vídeo de execução.</p>`}
     ${workouts.map((w) => `
       <section class="card w-card${openWorkouts.has(w.id) ? ' open' : ''}" data-wid="${w.id}">
         <div class="row between">
           <button class="w-toggle" data-act="toggleW" data-id="${w.id}" aria-expanded="${openWorkouts.has(w.id)}">
             <h3>${esc(w.name)} <span class="chev" aria-hidden="true">▾</span></h3>
-            <span class="muted">${esc(w.day || '')}${w.day ? ' · ' : ''}${w.exercises.length} exercícios</span>
+            <span class="muted">${esc(w.day || '')}${w.day ? ' · ' : ''}${w.exercises.length} ${w.exercises.length === 1 ? 'exercício' : 'exercícios'}</span>
           </button>
           <button class="btn primary" data-act="start" data-id="${w.id}">▶ Iniciar</button>
         </div>
@@ -333,7 +337,8 @@ async function renderTreino() {
           ${w.exercises.map((e) => `
             <li>
               <span>${esc(e.name)} <small class="muted">${esc(e.sets)}×${esc(e.reps)}${e.load ? ` · ${n1(e.load)} kg` : ''}</small></span>
-              ${e.videoId || e.videoUrl ? `<button class="chip" data-act="video" data-w="${w.id}" data-e="${e.id}">🎬 Vídeo</button>` : ''}
+              ${e.videoId || e.videoUrl ? `<button class="chip" data-act="video" data-w="${w.id}" data-e="${e.id}">🎬 Vídeo</button>`
+                : e.videoSearch ? `<a class="chip" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(e.videoSearch)}">🔎 Vídeo</a>` : ''}
             </li>`).join('')}
         </ul>
         <div class="row gap">
@@ -345,7 +350,7 @@ async function renderTreino() {
     ${sessions.length ? `<h2 class="section">Histórico</h2>` : ''}
     ${sessions.slice(0, 10).map((s) => `
       <section class="card compact row between">
-        <div><b>${esc(s.workoutName)}</b><br><span class="muted">${fmtDateLong(s.date)} · ${s.durationMin ?? '?'} min · ${n1(sessionVolume(s))} kg de volume</span></div>
+        <div><b>${esc(s.workoutName)}</b><br><span class="muted">${esc(fmtDateLong(s.date))} · ${Number(s.durationMin) || '?'} min · ${n1(sessionVolume(s))} kg de volume</span></div>
         <button class="icon-btn" data-act="delSession" data-id="${s.id}" aria-label="Excluir sessão">🗑</button>
       </section>`).join('')}
   `;
@@ -359,6 +364,7 @@ async function renderTreino() {
       el.setAttribute('aria-expanded', open);
     },
     new: () => editWorkout({ id: uid(), name: '', day: '', exercises: [], order: workouts.length }),
+    ai: () => aiWorkoutsSheet(),
     edit: async (d) => editWorkout(structuredClone(await db.get('workouts', d.id))),
     start: async (d) => startSession(await db.get('workouts', d.id)),
     video: async (d) => { const w = await db.get('workouts', d.w); showVideo(w.exercises.find((e) => e.id === d.e)); },
@@ -383,7 +389,7 @@ function editWorkout(w) {
     <ul class="ex-edit">
       ${w.exercises.map((e, i) => `
         <li>
-          <div><b>${esc(e.name)}</b><br><small class="muted">${esc(e.sets)}×${esc(e.reps)} · ${e.load ? n1(e.load) + ' kg · ' : ''}${e.rest || 0}s descanso ${e.videoId || e.videoUrl ? '· 🎬' : ''}</small></div>
+          <div><b>${esc(e.name)}</b><br><small class="muted">${esc(e.sets)}×${esc(e.reps)} · ${e.load ? n1(e.load) + ' kg · ' : ''}${Number(e.rest) || 0}s descanso ${e.videoId || e.videoUrl ? '· 🎬' : ''}</small></div>
           <div class="row">
             <button class="icon-btn" data-act="up" data-i="${i}" aria-label="Subir">↑</button>
             <button class="icon-btn" data-act="editEx" data-i="${i}" aria-label="Editar">✎</button>
@@ -446,7 +452,7 @@ async function editExercise(w, ex) {
     ex.load = $('#e-load', body).value === '' ? '' : +$('#e-load', body).value;
     ex.rest = +$('#e-rest', body).value || 0;
     ex.notes = $('#e-notes', body).value.trim();
-    ex.videoUrl = $('#e-url', body).value.trim();
+    ex.videoUrl = safeUrl($('#e-url', body).value);
   };
   body.onchange = async (e) => {
     if (e.target.id !== 'e-vid' && e.target.id !== 'e-vid-cam') return;
@@ -472,11 +478,109 @@ async function editExercise(w, ex) {
   });
 }
 
+/* ----- montar treinos com IA ----- */
+const LEVELS = {
+  iniciante: { label: 'Iniciante — nunca treinei ou estou parado(a) há muito tempo', days: 3, minutes: 50 },
+  intermediario: { label: 'Já treino — 6 meses ou mais de musculação', days: 4, minutes: 60 },
+  atleta: { label: 'Atleta / avançado — treino há anos, alto volume', days: 5, minutes: 75 },
+};
+const PLACES = { academia: 'Academia completa', casa: 'Em casa (halteres/elásticos)', corpo: 'Só peso do corpo' };
+
+async function aiWorkoutsSheet() {
+  const p = await getProfile();
+  const who = viewingOther() ? `o aluno ${p.name || ''}` : 'você';
+  if (!LEVELS[p.level] || !GOALS[p.goal]) {
+    toast(`Preencha no Perfil o nível de experiência e o objetivo de ${who} primeiro.`, 4000);
+    return go('perfil');
+  }
+  const lv = LEVELS[p.level];
+  const body = openSheet('✨ Montar treinos com IA', `
+    <p class="small muted">A IA monta as fichas para ${esc(who)} com base no perfil:
+      <b>${esc(lv.label.split(' — ')[0])}</b> · <b>${esc(GOALS[p.goal].label)}</b>${p.sex ? ' · ' + (p.sex === 'f' ? 'feminino' : 'masculino') : ''}${p.age ? ' · ' + esc(p.age) + ' anos' : ''}.
+      Você revisa antes de salvar.</p>
+    <div class="grid2">
+      <label>Dias por semana<select id="g-days">${[2, 3, 4, 5, 6].map((d) => `<option ${d === lv.days ? 'selected' : ''}>${d}</option>`).join('')}</select></label>
+      <label>Tempo por treino<select id="g-min">${[30, 45, 60, 75, 90].map((m) => `<option value="${m}" ${Math.abs(m - lv.minutes) < 8 ? 'selected' : ''}>${m} min</option>`).join('')}</select></label>
+    </div>
+    <label>Onde vai treinar<select id="g-place">${Object.entries(PLACES).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+    <label>Lesões ou limitações <span class="muted">(opcional)</span><input id="g-limit" maxlength="400" placeholder="ex.: dor no joelho direito, hérnia lombar" /></label>
+    <label>Preferências <span class="muted">(opcional)</span><input id="g-notes" maxlength="300" placeholder="ex.: foco em glúteos, gosto de treinar costas" /></label>
+    <p id="g-status" class="hint" hidden></p>
+    <button class="btn primary block" data-act="gen">✨ Gerar treinos</button>
+    <div id="g-result"></div>
+  `);
+  let result = null;
+  const renderResult = () => {
+    $('#g-result', body).innerHTML = `
+      <h3 class="section">Sugestão da IA</h3>
+      <p class="note small">${esc(result.resumo)}</p>
+      ${result.treinos.map((t) => `
+        <section class="card inner">
+          <h3>${esc(t.name)}</h3>
+          <p class="muted small">${esc(t.day || '')} · ${t.exercises.length} ${t.exercises.length === 1 ? 'exercício' : 'exercícios'}</p>
+          <ul class="plan">${t.exercises.map((e) => `<li><span>${esc(e.name)}<br><small class="muted">${esc(e.notes || '')}</small></span><b>${esc(e.sets)}×${esc(e.reps)}</b></li>`).join('')}</ul>
+        </section>`).join('')}
+      <label class="row gap check"><input type="checkbox" id="g-replace" /> Substituir os treinos atuais${viewingOther() ? ' do aluno' : ''}</label>
+      <button class="btn primary block" data-act="save">💾 Salvar ${result.treinos.length} treinos</button>
+      <button class="btn ghost block" data-act="gen">🔄 Gerar outra opção</button>
+      <p class="muted small">Sugestão gerada por IA. Ajuste cargas e exercícios conforme a execução e, se houver dor ou condição médica, procure um profissional.</p>`;
+  };
+  delegate(body, {
+    gen: async (d, btn) => {
+      const status = $('#g-status', body);
+      status.hidden = false;
+      status.textContent = '✨ Montando os treinos... pode levar até 1 minuto.';
+      body.querySelectorAll('[data-act=gen]').forEach((b) => (b.disabled = true));
+      try {
+        const { generateWorkouts } = await import('./ai.js');
+        result = await generateWorkouts({
+          level: p.level, goal: p.goal, sex: p.sex, age: p.age, weight: p.weight, height: p.height,
+          days: +$('#g-days', body).value, minutes: +$('#g-min', body).value, place: $('#g-place', body).value,
+          limitations: $('#g-limit', body).value.trim(), notes: $('#g-notes', body).value.trim(),
+        });
+        status.hidden = true;
+        renderResult();
+        $('#g-result', body).scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (err) {
+        status.textContent = '⚠️ ' + (err.message || 'Falha ao gerar os treinos.');
+      } finally {
+        body.querySelectorAll('[data-act=gen]').forEach((b) => (b.disabled = false));
+      }
+    },
+    save: async (d, btn) => {
+      if (!result) return;
+      btn.disabled = true;
+      const current = await db.all('workouts');
+      if ($('#g-replace', body).checked) {
+        if (!confirm(`Apagar os ${current.length} treinos atuais e salvar os novos?`)) { btn.disabled = false; return; }
+        for (const w of current) {
+          for (const e of w.exercises) if (e.videoId) await delBlob(e.videoId);
+          await db.del('workouts', w.id);
+        }
+      }
+      const base = $('#g-replace', body).checked ? 0 : current.length;
+      for (const [i, t] of result.treinos.entries()) {
+        await db.put('workouts', {
+          id: uid(), name: t.name, day: t.day || '', order: base + i, aiGenerated: true, createdAt: Date.now(),
+          exercises: t.exercises.map((e) => ({
+            id: uid(), name: e.name, sets: e.sets, reps: e.reps, load: '', rest: e.rest,
+            notes: e.notes || '', videoUrl: '', videoSearch: e.videoSearch || e.name,
+          })),
+        });
+      }
+      closeSheet();
+      toast(`${result.treinos.length} treinos salvos! Ajuste as cargas no primeiro treino. 💪`, 4000);
+      renderTreino();
+    },
+  });
+}
+
 function videoHtml(ex, localUrl) {
   if (localUrl) return `<video src="${localUrl}" controls playsinline preload="metadata" class="media"></video>`;
   const yt = youtubeId(ex.videoUrl);
   if (yt) return `<div class="media yt"><iframe src="https://www.youtube-nocookie.com/embed/${yt}" allowfullscreen title="Vídeo do exercício"></iframe></div>`;
-  if (ex.videoUrl) return `<video src="${esc(ex.videoUrl)}" controls playsinline preload="metadata" class="media"></video>`;
+  if (safeUrl(ex.videoUrl)) return `<video src="${esc(safeUrl(ex.videoUrl))}" controls playsinline preload="metadata" class="media"></video>`;
+  if (ex.videoSearch) return `<a class="btn ghost block" target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(ex.videoSearch)}">🔎 Buscar a execução no YouTube</a>`;
   return '<p class="muted">Sem vídeo.</p>';
 }
 
@@ -512,7 +616,7 @@ function suggestion(ex, last) {
   const maxKg = Math.max(...done.map((s) => +s.kg || 0));
   const allHit = last.entry.sets.length >= ex.sets && last.entry.sets.slice(0, ex.sets).every((s, i) => s.done && +s.reps >= targets[i]);
   if (allHit) return `✅ Você bateu todas as repetições. Suba a carga: ~${n1(maxKg + (maxKg >= 40 ? 2.5 : 1))} kg.`;
-  return `Mantenha ${n1(maxKg)} kg e busque completar ${ex.sets}×${esc(ex.reps)}.`;
+  return `Mantenha ${n1(maxKg)} kg e busque completar ${esc(ex.sets)}×${esc(ex.reps)}.`;
 }
 
 const getActive = () => db.get('kv', 'activeSession');
@@ -526,13 +630,14 @@ function sessionMinutes(S) {
 }
 
 // Lembrete para finalizar: depois de X minutos de treino aberto (Perfil), avisa e repete a cada 1 h.
+// Evita ler o banco a cada minuto quando não há treino aberto (cada leitura custa no Firestore).
+let activeKnown = false;
 async function checkWorkoutReminder() {
-  if (!me || dataOwner() !== me.uid) return;
+  if (!me || dataOwner() !== me.uid || !activeKnown) return;
   const active = await getActive();
-  if (!active) return;
+  if (!active) { activeKnown = false; return; }
   const S = currentS && currentS.sessionId === active.sessionId ? currentS : active;
-  const p = await getProfile();
-  const limit = +p.remindMin || 90;
+  const limit = +me.remindMin || 90;
   const elapsedMin = (Date.now() - S.startedAt) / 60000;
   const sinceLast = S.remindedAt ? (Date.now() - S.remindedAt) / 60000 : Infinity;
   if (elapsedMin < limit || sinceLast < 60) return;
@@ -570,6 +675,7 @@ async function startSession(w) {
   };
   for (const ex of w.exercises) S.lasts[ex.id] = lastEntryFor(sessions, ex);
   await saveActive(S);
+  if (dataOwner() === me?.uid) activeKnown = true;
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
   go('sessao');
 }
@@ -613,7 +719,7 @@ function leaveSession() {
 // Ao sair do app (trocar de app/bloquear tela) com treino ativo: avisa com notificação.
 // Ao voltar: reativa a tela acesa e atualiza o cronômetro na hora.
 document.addEventListener('visibilitychange', async () => {
-  if (!me || dataOwner() !== me.uid) return;
+  if (!me || dataOwner() !== me.uid || !activeKnown) return;
   const S = await getActive();
   if (!S) return;
   if (document.visibilityState === 'visible') {
@@ -651,7 +757,7 @@ function exThumb(ex, url) {
   const yt = youtubeId(ex.videoUrl);
   if (url) return `<video src="${url}#t=0.5" muted playsinline preload="metadata"></video><span class="play">▶</span>`;
   if (yt) return `<img src="https://i.ytimg.com/vi/${yt}/mqdefault.jpg" alt="" loading="lazy" /><span class="play">▶</span>`;
-  if (ex.videoUrl) return `<video src="${esc(ex.videoUrl)}#t=0.5" muted playsinline preload="metadata"></video><span class="play">▶</span>`;
+  if (safeUrl(ex.videoUrl)) return `<video src="${esc(safeUrl(ex.videoUrl))}#t=0.5" muted playsinline preload="metadata"></video><span class="play">▶</span>`;
   return `<span class="no-vid">${icon('treino')}</span>`;
 }
 
@@ -691,11 +797,11 @@ async function renderSessao() {
           <div class="s-info" data-act="toggle" data-i="${i}">
             <b>${esc(ex.name)}</b>
             <small>Séries: ${esc(ex.sets)} · Reps: ${esc(ex.reps)}</small>
-            <small>Carga: ${ex.load !== '' && ex.load != null ? n1(ex.load) + ' kg' : '—'} · Descanso: ${ex.rest || 0}s</small>
+            <small>Carga: ${ex.load !== '' && ex.load != null ? n1(ex.load) + ' kg' : '—'} · Descanso: ${Number(ex.rest) || 0}s</small>
           </div>
           <button class="s-thumb" data-act="video" data-i="${i}" aria-label="Ver vídeo de ${esc(ex.name)}">${exThumb(ex, urls[ex.id])}</button>
           <div class="s-body">
-            ${last ? `<p class="muted small">Último (${fmtDate(last.date)}): ${last.entry.sets.filter((s) => s.done).map((s) => `${s.reps}×${n1(+s.kg || 0)}kg`).join(', ')}</p>` : ''}
+            ${last ? `<p class="muted small">Último (${fmtDate(last.date)}): ${last.entry.sets.filter((s) => s.done).map((s) => `${esc(s.reps)}×${n1(+s.kg || 0)}kg`).join(', ')}</p>` : ''}
             ${tip ? `<p class="hint">${tip}</p>` : ''}
             ${ex.notes ? `<p class="note small">📝 ${esc(ex.notes)}</p>` : ''}
             <table class="sets">
@@ -767,6 +873,7 @@ async function renderSessao() {
     cancel: async () => {
       if (!confirm('Cancelar este treino? O que foi registrado nele será descartado.')) return;
       await db.del('kv', 'activeSession'); currentS = null; clearNotify('treino');
+      if (dataOwner() === me?.uid) activeKnown = false;
       toast('Treino cancelado.'); go('treino');
     },
     finish: async () => {
@@ -787,6 +894,7 @@ async function renderSessao() {
         await db.put('workouts', fresh);
       }
       await db.del('kv', 'activeSession'); currentS = null; clearNotify('treino');
+      if (dataOwner() === me?.uid) activeKnown = false;
       clearNotify('lembrete');
       toast(`Treino salvo! ${session.durationMin} min · ${doneSets} séries · ${n1(sessionVolume(session))} kg 💪`, 4000);
       go('treino');
@@ -872,7 +980,7 @@ async function renderDieta() {
     ${plan.map((p) => `
       <section class="card">
         <div class="row between"><h3>${p.label}</h3><span class="muted small">${Math.round(p.total.kcal)} kcal</span></div>
-        <ul class="plan">${p.items.map((i) => `<li><span>${esc(i.name)}</span><b>${i.grams} g</b></li>`).join('')}</ul>
+        <ul class="plan">${p.items.map((i) => `<li><span>${esc(i.name)}</span><b>${esc(i.grams)} g</b></li>`).join('')}</ul>
         <p class="small muted">P ${n1(p.total.p)}g · C ${n1(p.total.c)}g · G ${n1(p.total.f)}g</p>
         <button class="chip" data-act="logPlan" data-slot="${p.slot}">✓ Comi isso</button>
       </section>`).join('')}
@@ -929,7 +1037,7 @@ async function editMeal(m, profile) {
       ${m.items.map((i, idx) => `
         <li>
           <div class="grow"><b>${esc(i.name)}</b><br><small class="muted">${Math.round(i.kcal)} kcal · P ${n1(i.p)} · C ${n1(i.c)} · G ${n1(i.f)}</small></div>
-          <input type="number" inputmode="numeric" class="grams" data-idx="${idx}" value="${i.grams}" aria-label="Gramas" /><span class="small">g</span>
+          <input type="number" inputmode="numeric" class="grams" data-idx="${idx}" value="${esc(i.grams)}" aria-label="Gramas" /><span class="small">g</span>
           <button class="icon-btn" data-act="rm" data-idx="${idx}" aria-label="Remover">✕</button>
         </li>`).join('')}
     </ul>
@@ -1179,6 +1287,7 @@ async function renderPerfil() {
       </div>
       ${short ? '' : `
       <label>Nível de atividade<select id="p-activity"><option value="">—</option>${opt(ACTIVITY, p.activity)}</select></label>
+      <label>Experiência com treino<select id="p-level"><option value="">—</option>${opt(LEVELS, p.level)}</select></label>
       <label>Objetivo<select id="p-goal"><option value="">—</option>${opt(GOALS, p.goal)}</select></label>
       <label>Lembrar de finalizar o treino após (minutos)<input id="p-remind" type="number" inputmode="numeric" min="15" step="5" value="${esc(p.remindMin || 90)}" /></label>`}
       ${viewingOther() || short ? '' : `<label>Tema<select id="p-theme">
@@ -1231,14 +1340,15 @@ async function renderPerfil() {
         weight: weight > 0 ? Math.round(weight * 10) / 10 : '',
       });
       if (!short) {
-        Object.assign(p, { activity: v('#p-activity'), goal: v('#p-goal'), remindMin: Math.max(15, +v('#p-remind') || 90) });
+        Object.assign(p, { activity: v('#p-activity'), level: v('#p-level'), goal: v('#p-goal'), remindMin: Math.max(15, +v('#p-remind') || 90) });
+        if (!LEVELS[p.level]) return toast('Informe a experiência com treino (iniciante, já treina ou atleta).');
         if (!calcTargets(p)) return toast('Preencha sexo, idade, altura, peso, atividade e objetivo.');
       }
       await db.put('kv', p);
       if (p.weight && p.weight !== prevWeight && !(await db.get('weights', dateKey()))) {
         await db.put('weights', { id: dateKey(), date: dateKey(), kg: p.weight, fat: null, waist: null });
       }
-      if (!viewingOther()) me.name = p.name;
+      if (!viewingOther()) Object.assign(me, { name: p.name, remindMin: p.remindMin });
       toast(short ? 'Perfil salvo!' : 'Perfil salvo! Dieta calculada.');
       renderPerfil();
     },
@@ -1256,7 +1366,7 @@ async function renderPerfil() {
 
 function staleSessionPrompt(S) {
   const body = openSheet('Treino não finalizado', `
-    <p>Você começou <b>${esc(S.workoutName)}</b> em ${fmtDateLong(S.date)} e não finalizou.</p>
+    <p>Você começou <b>${esc(S.workoutName)}</b> em ${esc(fmtDateLong(S.date))} e não finalizou.</p>
     <p class="muted small">Finalize para ele contar na sua semana e na evolução de carga.</p>
     <button class="btn primary block" data-act="open">Abrir e finalizar</button>
     <button class="btn ghost danger block" data-act="discard">Descartar treino</button>
@@ -1265,7 +1375,7 @@ function staleSessionPrompt(S) {
     open: () => { closeSheet(); go('sessao'); },
     discard: async () => {
       if (!confirm('Descartar este treino?')) return;
-      await db.del('kv', 'activeSession'); currentS = null;
+      await db.del('kv', 'activeSession'); currentS = null; activeKnown = false;
       closeSheet(); toast('Treino descartado.'); renderInicio();
     },
   });
@@ -1284,7 +1394,7 @@ function accountCard() {
         <p class="small">Seu personal pode ver e ajustar seus treinos, dieta e progresso.</p>
         <button class="btn ghost danger block" data-act="leaveTenant">Sair do personal ${esc(me.tenantName || '')}</button>` : ''}
       ${aluno && !me.tenantId ? `
-        <label>Código do seu personal<input id="acc-code" maxlength="8" autocapitalize="characters" placeholder="ABC123" /></label>
+        <label>Código do seu personal<input id="acc-code" maxlength="10" autocapitalize="characters" placeholder="ABC123" /></label>
         <button class="btn ghost block" data-act="joinTenant">Entrar no personal</button>` : ''}
       ${isPersonal() ? `<button class="btn ghost block" data-act="goAlunos">👥 Meus alunos e código de convite</button>` : ''}
       <button class="btn ghost danger block" data-act="logout">Sair da conta</button>
@@ -1348,13 +1458,13 @@ async function renderAlunos() {
     ${alunos.length ? '' : '<p class="empty">Nenhum aluno ainda. Envie o convite! 👆</p>'}
     ${alunos.map((a) => `
       <section class="card aluno">
-        <button class="aluno-main" data-act="open" data-uid="${a.uid}">
+        <button class="aluno-main" data-act="open" data-uid="${esc(a.uid)}">
           <span class="aluno-av">${ini(a)}</span>
           <span class="grow"><b>${esc(a.name || 'Sem nome')}</b><br>
-            <small class="muted">${esc(a.email || '')}${a.goal && GOALS[a.goal] ? ' · ' + GOALS[a.goal].label : ''}${a.weight ? ' · ' + n1(+a.weight) + ' kg' : ''}</small></span>
+            <small class="muted">${esc(a.email || '')}${a.level && LEVELS[a.level] ? ' · ' + LEVELS[a.level].label.split(' — ')[0] : ''}${a.goal && GOALS[a.goal] ? ' · ' + GOALS[a.goal].label : ''}${a.weight ? ' · ' + n1(+a.weight) + ' kg' : ''}</small></span>
           <span class="muted">›</span>
         </button>
-        <button class="icon-btn" data-act="remove" data-uid="${a.uid}" aria-label="Remover ${esc(a.name || '')}">✕</button>
+        <button class="icon-btn" data-act="remove" data-uid="${esc(a.uid)}" aria-label="Remover ${esc(a.name || '')}">✕</button>
       </section>`).join('')}
   `;
 
@@ -1401,7 +1511,7 @@ function showAuthScreen(mode = inviteFromUrl ? 'signup' : 'login', opts = {}) {
     </div>`;
   const roleFields = role === 'personal'
     ? `<label>Nome da sua marca / academia<input id="a-biz" required value="${esc(opts.biz || '')}" placeholder="Ex.: Studio Força" /></label>`
-    : `<label>Código do seu personal <span class="muted">(opcional)</span><input id="a-code" maxlength="8" autocapitalize="characters" value="${esc(opts.code ?? inviteFromUrl)}" placeholder="ABC123" /></label>`;
+    : `<label>Código do seu personal <span class="muted">(opcional)</span><input id="a-code" maxlength="10" autocapitalize="characters" value="${esc(opts.code ?? inviteFromUrl)}" placeholder="ABC123" /></label>`;
 
   const screens = {
     login: `
@@ -1551,6 +1661,7 @@ async function startApp(user) {
   }
   hideAuthScreen(); updateCtxBanner();
   const active = await getActive();
+  activeKnown = !!active;
   if (active && active.date === dateKey()) go('sessao'); // retoma treino em andamento
   else {
     await go(isPersonal() || calcTargets(await getProfile()) ? 'inicio' : 'perfil');

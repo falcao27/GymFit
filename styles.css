@@ -442,3 +442,9 @@ body.ctx .topbar { top: 0; }
 .aluno-av { flex: none; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--tile-a); color: #fff; font-weight: 700; font-size: 18px; }
 
 .tabbar button[hidden] { display: none; }
+
+/* Botão de IA */
+.btn.ai { background: var(--tile-b); border-color: var(--tile-b); color: #fff; }
+.row.gap > .btn.grow { margin: 12px 0; }
+label.check { color: var(--text); font-size: 14px; margin: 12px 0 4px; }
+label.check input { width: 22px; height: 22px; margin: 0; }

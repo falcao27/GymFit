@@ -30,6 +30,9 @@ cadastrado pelo personal, use **link do YouTube**.
 - **Treino:** fichas com exercícios e vídeo, cronômetro, check por série (metas tipo `15,12,10,8`),
   descanso automático, sugestão de progressão de carga, treino salvo a cada toque (não se perde ao sair do app),
   notificação de treino em andamento e lembrete para finalizar.
+- **Treinos com IA:** o perfil do aluno tem o nível (iniciante / já treina / atleta). Em Treinos → "✨ Montar com IA",
+  a IA monta as fichas pelo nível, objetivo, dias por semana, tempo, local e limitações; a pessoa revisa antes de salvar
+  (função [api/generate-workouts.js](api/generate-workouts.js); não envia nome nem e-mail).
 - **Alimentação:** metas calculadas pelo perfil/objetivo, plano diário com gramas (base TACO),
   registro de refeições com foto + **análise por IA** (Claude), água.
 - **Progresso:** peso, % gordura, cintura, calorias de 14 dias, evolução de carga, semana em círculos.
@@ -97,6 +100,28 @@ A foto é enviada para a função [api/analyze-meal.js](api/analyze-meal.js) na 
 **Custo:** você paga o uso de todos os usuários. Como qualquer pessoa pode criar conta, acompanhe o uso no
 console da Anthropic e defina um limite de gastos lá. Se precisar, restrinja a IA a alunos com personal
 (verificando o `tenantId` no servidor) ou crie uma cota diária no Firestore.
+
+## Segurança
+
+- **Regras do Firestore** ([firestore.rules](firestore.rules)) isolam os tenants: aluno só vê os próprios dados;
+  personal só vê alunos do próprio tenant; ninguém muda o próprio papel; e-mail do perfil = e-mail da conta.
+  **Sempre que este arquivo mudar, publique de novo** (Console → Firestore → Regras).
+- **XSS:** todo dado vindo do banco é escapado antes de ir para a tela, e a **CSP** (em [vercel.json](vercel.json))
+  bloqueia scripts de terceiros e código inline. Se editar o `<script>` dentro do `index.html`, recalcule o hash
+  `sha256-...` da CSP, senão o tema não é aplicado ao abrir.
+- **IA:** as funções em `api/` exigem login válido (token do Firebase) e conta vinculada a um personal; limite por hora
+  por usuário. Para liberar a IA a qualquer conta, defina `AI_OPEN_TO_ALL=1` na Vercel.
+- **Sair da conta** apaga o cache offline do aparelho (se não houver alterações pendentes de envio).
+- Convites têm 8 caracteres (≈ 1 trilhão de combinações).
+
+Recomendações no console (não dá para fazer pelo código):
+1. **Anthropic:** defina um limite mensal de gastos.
+2. **Firebase App Check** (reCAPTCHA Enterprise) para Firestore e Auth: bloqueia scripts/robôs usando seu projeto.
+3. **Google Cloud → APIs e serviços → Credenciais:** restrinja a chave de API do navegador aos domínios do app
+   (`*.vercel.app`, seu domínio, `localhost`).
+4. **Firebase Authentication → Configurações:** ative a proteção contra enumeração de e-mails e uma política de
+   senha mais forte (ex.: 8+ caracteres).
+5. **Google Cloud → Faturamento:** crie um alerta de orçamento.
 
 ## Arquivos
 

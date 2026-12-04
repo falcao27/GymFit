@@ -20,11 +20,17 @@ service cloud.firestore {
         && get(userPath(uid)).data.get('tenantId', null) == me().tenantId;
     }
 
-    // Convite existe e aponta para o tenant informado.
+    // Convite existe e aponta para o tenant (e o nome) informados.
     function validInvite(data) {
       return data.get('inviteCode', null) is string
         && exists(/databases/$(database)/documents/inviteCodes/$(data.inviteCode))
-        && get(/databases/$(database)/documents/inviteCodes/$(data.inviteCode)).data.tenantId == data.tenantId;
+        && get(/databases/$(database)/documents/inviteCodes/$(data.inviteCode)).data.tenantId == data.tenantId
+        && get(/databases/$(database)/documents/inviteCodes/$(data.inviteCode)).data.tenantName == data.get('tenantName', null);
+    }
+
+    // O e-mail gravado no perfil é sempre o da conta logada (não dá para se passar por outra pessoa).
+    function emailMatchesToken(data) {
+      return data.get('email', null) == request.auth.token.get('email', null);
     }
 
     function controlKeys() { return ['role', 'tenantId', 'inviteCode', 'tenantName', 'uid', 'email', 'createdAt']; }
@@ -32,10 +38,12 @@ service cloud.firestore {
     match /users/{uid} {
       allow get: if isSelf(uid) || isPersonalOf(uid);
       // Lista de alunos do personal (consulta precisa filtrar por tenantId).
-      allow list: if iAmPersonal() && resource.data.tenantId == me().tenantId;
+      allow list: if iAmPersonal() && me().get('tenantId', null) != null
+        && resource.data.tenantId == me().tenantId;
 
       allow create: if isSelf(uid)
         && request.resource.data.uid == uid
+        && emailMatchesToken(request.resource.data)
         && (
           (request.resource.data.role == 'aluno'
             && (request.resource.data.get('tenantId', null) == null || validInvite(request.resource.data)))
@@ -48,6 +56,7 @@ service cloud.firestore {
       allow update: if isSelf(uid)
         && request.resource.data.role == resource.data.role
         && request.resource.data.get('uid', uid) == uid
+        && request.resource.data.get('email', null) == resource.data.get('email', null)
         && (
           request.resource.data.get('tenantId', null) == resource.data.get('tenantId', null)
           || (resource.data.role == 'aluno'

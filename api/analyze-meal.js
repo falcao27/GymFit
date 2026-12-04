@@ -6,11 +6,7 @@
 //   ANTHROPIC_API_KEY     sua chave da API Anthropic
 //   FIREBASE_PROJECT_ID   o projectId do Firebase (o mesmo do firebase-config.js)
 import Anthropic from '@anthropic-ai/sdk';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
-
-const GOOGLE_KEYS = createRemoteJWKSet(
-  new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
-);
+import { verifyUser, rateLimiter, configMissing, canUseAI } from './_lib/firebase-auth.js';
 const client = new Anthropic(); // lê ANTHROPIC_API_KEY
 
 const SCHEMA = {
@@ -44,40 +40,22 @@ e calcule kcal, proteína, carboidrato e gordura (em gramas) de cada item, usand
 Considere óleo/azeite de preparo quando for visível ou típico do preparo. Use nomes em português do Brasil.
 Em "descricao", escreva uma frase curta resumindo a refeição. Se a foto não mostrar comida, devolva "itens" vazio e explique em "descricao".`;
 
-// Limite simples por usuário (por instância da função): evita uso descontrolado.
-const WINDOW_MS = 60 * 60 * 1000;
-const MAX_PER_WINDOW = 30;
-const hits = new Map();
-function allowed(uid) {
-  const now = Date.now();
-  const list = (hits.get(uid) || []).filter((t) => now - t < WINDOW_MS);
-  if (list.length >= MAX_PER_WINDOW) return false;
-  list.push(now);
-  hits.set(uid, list);
-  return true;
-}
+const allowed = rateLimiter(30); // análises por hora por usuário
 
 const round1 = (n) => Math.round(n * 10) / 10;
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
 
-  const projectId = process.env.FIREBASE_PROJECT_ID;
-  if (!projectId || !process.env.ANTHROPIC_API_KEY) {
+  if (configMissing()) {
     return res.status(500).json({ error: 'Servidor sem configuração (ANTHROPIC_API_KEY / FIREBASE_PROJECT_ID).' });
   }
 
   // 1) Usuário logado?
-  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  let uid;
-  try {
-    const { payload } = await jwtVerify(token, GOOGLE_KEYS, {
-      issuer: `https://securetoken.google.com/${projectId}`,
-      audience: projectId,
-    });
-    uid = payload.sub;
-  } catch {
-    return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
+  const uid = await verifyUser(req);
+  if (!uid) return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
+  if (!(await canUseAI(uid, req))) {
+    return res.status(403).json({ error: 'A IA está disponível para alunos vinculados a um personal. Entre com o código do seu personal em Perfil → Conta.' });
   }
   if (!allowed(uid)) return res.status(429).json({ error: 'Limite de análises por hora atingido. Tente mais tarde.' });
 

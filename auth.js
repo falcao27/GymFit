@@ -13,6 +13,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 import {
   doc, collection, getDoc, getDocs, setDoc, updateDoc, writeBatch, query, where, serverTimestamp,
+  terminate, clearIndexedDbPersistence, waitForPendingWrites,
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 
 export const watchAuth = (cb) => onAuthStateChanged(auth, cb);
@@ -20,7 +21,19 @@ export const currentAuth = () => auth;
 export const login = (email, password) => signInWithEmailAndPassword(auth, email, password);
 export const loginGoogle = () => signInWithPopup(auth, new GoogleAuthProvider());
 export const resetPassword = (email) => sendPasswordResetEmail(auth, email);
-export const logout = () => signOut(auth);
+/** Sai da conta e apaga o cache offline do Firestore neste aparelho (outra pessoa não vê dados antigos).
+ *  Se houver alterações ainda não enviadas (offline), mantém o cache para não perder nada. */
+export async function logout() {
+  const synced = await Promise.race([
+    waitForPendingWrites(fs).then(() => true).catch(() => false),
+    new Promise((r) => setTimeout(() => r(false), 4000)),
+  ]);
+  await signOut(auth);
+  if (synced) {
+    try { await terminate(fs); await clearIndexedDbPersistence(fs); } catch { /* outra aba aberta: segue */ }
+  }
+  location.reload();
+}
 
 export async function signup({ name, email, password }) {
   const cred = await createUserWithEmailAndPassword(auth, email, password);
@@ -35,7 +48,8 @@ export async function loadMe(uid) {
 }
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // sem 0/O/1/I para não confundir
-const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => CODE_CHARS[b % CODE_CHARS.length]).join('');
+// 8 caracteres (≈ 1 trilhão de combinações) dificulta adivinhar convites. Códigos antigos de 6 continuam valendo.
+const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => CODE_CHARS[b % CODE_CHARS.length]).join('');
 export const normalizeCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 /** Cria o tenant do personal + código de convite + documento do usuário (tudo ou nada). */
@@ -61,7 +75,7 @@ export async function createPersonal(user, name, businessName) {
 
 export async function lookupCode(code) {
   code = normalizeCode(code);
-  if (code.length !== 6) return null;
+  if (code.length < 6 || code.length > 10) return null;
   const snap = await getDoc(doc(fs, 'inviteCodes', code));
   return snap.exists() ? { code, ...snap.data() } : null;
 }

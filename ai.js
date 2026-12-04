@@ -1,22 +1,30 @@
-// Análise da foto da refeição: chama a função da Vercel (/api/analyze-meal),
-// que guarda a chave da Anthropic no servidor e só atende usuários logados.
+// Chamadas às funções de IA da Vercel (/api/*). A chave da Anthropic fica no servidor;
+// as funções só atendem usuários logados (token do Firebase).
 import { auth } from './db.js';
 
-export async function analyzeMealPhoto(base64, mediaType, hint = '') {
+async function callApi(path, body) {
   const user = auth.currentUser;
-  if (!user) throw new Error('Entre na sua conta para usar a análise por foto.');
+  if (!user) throw new Error('Entre na sua conta para usar a IA.');
+  if (!navigator.onLine) throw new Error('Sem internet. Tente quando estiver conectado.');
   const token = await user.getIdToken();
   let res;
   try {
-    res = await fetch('/api/analyze-meal', {
+    res = await fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ image: base64, mediaType, hint }),
+      body: JSON.stringify(body),
     });
   } catch {
     throw new Error('Sem conexão. Verifique a internet.');
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Falha na análise (${res.status}).`);
+  if (!res.ok) throw new Error(data.error || `Falha na IA (${res.status}).`);
   return data;
 }
+
+/** Foto da refeição → { descricao, itens: [{ name, grams, kcal, p, c, f }] } */
+export const analyzeMealPhoto = (base64, mediaType, hint = '') =>
+  callApi('/api/analyze-meal', { image: base64, mediaType, hint });
+
+/** Perfil + preferências → { resumo, treinos: [{ name, day, exercises: [...] }] } */
+export const generateWorkouts = (params) => callApi('/api/generate-workouts', params);
