@@ -3,10 +3,11 @@
 // Esses valores NÃO são secretos (vão para o navegador de qualquer forma); a segurança vem das regras
 // do Firestore (firestore.rules) e da lista de domínios autorizados no Firebase Authentication.
 export const firebaseConfig = {
-  apiKey: 'COLE_AQUI',
-  authDomain: 'SEU-PROJETO.firebaseapp.com',
-  projectId: 'SEU-PROJETO',
-  storageBucket: 'SEU-PROJETO.appspot.com',
-  messagingSenderId: '000000000000',
-  appId: '1:000000000000:web:0000000000000000',
+  apiKey: "AIzaSyCPikVj8pHjH5IzpN7ypH7zPqZzrfFI7z4",
+  authDomain: "gymfit-84b5b.firebaseapp.com",
+  projectId: "gymfit-84b5b",
+  storageBucket: "gymfit-84b5b.firebasestorage.app",
+  messagingSenderId: "791315520769",
+  appId: "1:791315520769:web:b5f27a74a6c9c69e978f00",
+  measurementId: "G-23HDE2YVJ6"
 };
