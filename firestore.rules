@@ -1,0 +1,94 @@
+rules_version = '2';
+
+// Regras de segurança do AppFit (multitenant: personal → alunos).
+// Publique com:  firebase deploy --only firestore:rules
+// ou cole no Console do Firebase → Firestore Database → Regras.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function userPath(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function hasMe() { return signedIn() && exists(userPath(request.auth.uid)); }
+    function me() { return get(userPath(request.auth.uid)).data; }
+    function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
+    function iAmPersonal() { return hasMe() && me().role == 'personal'; }
+
+    // Personal do mesmo tenant do usuário `uid`.
+    function isPersonalOf(uid) {
+      return iAmPersonal()
+        && me().get('tenantId', null) != null
+        && get(userPath(uid)).data.get('tenantId', null) == me().tenantId;
+    }
+
+    // Convite existe e aponta para o tenant informado.
+    function validInvite(data) {
+      return data.get('inviteCode', null) is string
+        && exists(/databases/$(database)/documents/inviteCodes/$(data.inviteCode))
+        && get(/databases/$(database)/documents/inviteCodes/$(data.inviteCode)).data.tenantId == data.tenantId;
+    }
+
+    function controlKeys() { return ['role', 'tenantId', 'inviteCode', 'tenantName', 'uid', 'email', 'createdAt']; }
+
+    match /users/{uid} {
+      allow get: if isSelf(uid) || isPersonalOf(uid);
+      // Lista de alunos do personal (consulta precisa filtrar por tenantId).
+      allow list: if iAmPersonal() && resource.data.tenantId == me().tenantId;
+
+      allow create: if isSelf(uid)
+        && request.resource.data.uid == uid
+        && (
+          (request.resource.data.role == 'aluno'
+            && (request.resource.data.get('tenantId', null) == null || validInvite(request.resource.data)))
+          ||
+          (request.resource.data.role == 'personal'
+            && getAfter(/databases/$(database)/documents/tenants/$(request.resource.data.tenantId)).data.ownerUid == uid)
+        );
+
+      // O próprio usuário: edita o perfil; nunca muda o papel; aluno só troca de tenant com convite válido (ou sai).
+      allow update: if isSelf(uid)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.get('uid', uid) == uid
+        && (
+          request.resource.data.get('tenantId', null) == resource.data.get('tenantId', null)
+          || (resource.data.role == 'aluno'
+              && (request.resource.data.get('tenantId', null) == null || validInvite(request.resource.data)))
+        );
+
+      // O personal: ajusta o perfil do aluno (metas etc.) sem tocar nos campos de controle,
+      // ou remove o aluno do seu tenant.
+      allow update: if !isSelf(uid) && isPersonalOf(uid) && resource.data.role == 'aluno'
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(controlKeys())
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['tenantId', 'inviteCode', 'tenantName'])
+              && request.resource.data.tenantId == null)
+        );
+
+      allow delete: if false;
+
+      // Dados da pessoa: ela mesma ou o personal dela.
+      match /{store}/{docId} {
+        allow read, write: if store in ['kv', 'workouts', 'sessions', 'meals', 'weights']
+          && (isSelf(uid) || isPersonalOf(uid));
+      }
+    }
+
+    match /tenants/{tid} {
+      allow read: if hasMe() && me().get('tenantId', null) == tid;
+      allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if signedIn() && resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid == resource.data.ownerUid;
+      allow delete: if false;
+    }
+
+    match /inviteCodes/{code} {
+      // Só consulta direta pelo código (não dá para listar todos os convites).
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && getAfter(/databases/$(database)/documents/tenants/$(request.resource.data.tenantId)).data.ownerUid == request.auth.uid;
+      allow delete: if signedIn()
+        && get(/databases/$(database)/documents/tenants/$(resource.data.tenantId)).data.ownerUid == request.auth.uid;
+      allow update: if false;
+    }
+  }
+}

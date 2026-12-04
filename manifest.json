@@ -1,0 +1,13 @@
+{
+  "name": "AppFit — Treino, Dieta e Progresso",
+  "short_name": "AppFit",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F0EDF4",
+  "theme_color": "#0C3269",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
