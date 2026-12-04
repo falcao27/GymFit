@@ -5,9 +5,8 @@
 // Variáveis de ambiente (Vercel → Project → Settings → Environment Variables):
 //   ANTHROPIC_API_KEY     sua chave da API Anthropic
 //   FIREBASE_PROJECT_ID   o projectId do Firebase (o mesmo do firebase-config.js)
-import Anthropic from '@anthropic-ai/sdk';
+import { callClaude, claudeError } from './_lib/claude.js';
 import { verifyUser, rateLimiter, configMissing, configMessage, canUseAI } from './_lib/firebase-auth.js';
-const client = new Anthropic(); // lê ANTHROPIC_API_KEY
 
 const SCHEMA = {
   type: 'object',
@@ -71,11 +70,9 @@ export default async function handler(req, res) {
   // 3) Claude
   let msg;
   try {
-    msg = await client.beta.messages.create({
+    msg = await callClaude({
       model: 'claude-opus-5-5',
       max_tokens: 16000,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
       output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
       messages: [{
         role: 'user',
@@ -86,19 +83,10 @@ export default async function handler(req, res) {
       }],
     });
   } catch (err) {
-    if (err instanceof Anthropic.RateLimitError) return res.status(503).json({ error: 'Serviço de IA ocupado. Tente em instantes.' });
-    if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) {
-      console.error('Anthropic auth error', err.status);
-      return res.status(500).json({ error: 'Chave da IA inválida no servidor.' });
-    }
-    if (err instanceof Anthropic.APIConnectionError) return res.status(503).json({ error: 'IA indisponível. Tente novamente.' });
-    if (err instanceof Anthropic.APIError) {
-      console.error('Anthropic API error', err.status, err.message);
-      return res.status(502).json({ error: 'Erro na análise da IA.' });
-    }
-    console.error(err);
-    return res.status(500).json({ error: 'Erro inesperado.' });
+    const e = claudeError(err);
+    return res.status(e.status).json({ error: e.message });
   }
+
 
   if (msg.stop_reason === 'refusal') return res.status(422).json({ error: 'A análise desta imagem foi recusada. Registre os alimentos manualmente.' });
   if (msg.stop_reason === 'max_tokens') return res.status(502).json({ error: 'Resposta incompleta da IA. Tente novamente.' });

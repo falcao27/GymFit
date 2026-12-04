@@ -1,10 +1,9 @@
 // Função serverless da Vercel: monta as fichas de treino de um aluno com Claude,
 // a partir do nível de experiência, objetivo e dados do perfil.
 // Só responde a usuários logados. Não recebe nome nem e-mail do aluno.
-import Anthropic from '@anthropic-ai/sdk';
+import { callClaude, claudeError } from './_lib/claude.js';
 import { verifyUser, rateLimiter, configMissing, configMessage, canUseAI } from './_lib/firebase-auth.js';
 
-const client = new Anthropic(); // lê ANTHROPIC_API_KEY
 const allowed = rateLimiter(10); // gerações por hora por usuário
 
 const LEVELS = {
@@ -126,29 +125,18 @@ export default async function handler(req, res) {
 
   let msg;
   try {
-    msg = await client.beta.messages.create({
+    msg = await callClaude({
       model: 'claude-opus-5-5',
       max_tokens: 16000,
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
       system: SYSTEM,
       output_config: { effort: 'medium', format: { type: 'json_schema', schema: SCHEMA } },
       messages: [{ role: 'user', content: `Monte o programa de treino para este aluno:\n\n${profile}` }],
     });
   } catch (err) {
-    if (err instanceof Anthropic.RateLimitError) return res.status(503).json({ error: 'Serviço de IA ocupado. Tente em instantes.' });
-    if (err instanceof Anthropic.AuthenticationError || err instanceof Anthropic.PermissionDeniedError) {
-      console.error('Anthropic auth error', err.status);
-      return res.status(500).json({ error: 'Chave da IA inválida no servidor.' });
-    }
-    if (err instanceof Anthropic.APIConnectionError) return res.status(503).json({ error: 'IA indisponível. Tente novamente.' });
-    if (err instanceof Anthropic.APIError) {
-      console.error('Anthropic API error', err.status, err.message);
-      return res.status(502).json({ error: 'Erro ao gerar os treinos.' });
-    }
-    console.error(err);
-    return res.status(500).json({ error: 'Erro inesperado.' });
+    const e = claudeError(err);
+    return res.status(e.status).json({ error: e.message });
   }
+
 
   if (msg.stop_reason === 'refusal') return res.status(422).json({ error: 'A IA não conseguiu montar este treino. Ajuste as informações e tente de novo.' });
   if (msg.stop_reason === 'max_tokens') return res.status(502).json({ error: 'Resposta incompleta da IA. Tente com menos dias.' });
