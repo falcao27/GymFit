@@ -4,13 +4,26 @@
 // - Vídeos e fotos: ficam só no aparelho (IndexedDB local).
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import { getAuth } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app-check.js';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, collection, getDoc, getDocs, setDoc, deleteDoc, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
-import { firebaseConfig } from './firebase-config.js';
+import { firebaseConfig, appCheckSiteKey } from './firebase-config.js';
 
 export const app = initializeApp(firebaseConfig);
+
+// App Check (Fraud Defense / reCAPTCHA Enterprise): prova para o Firebase que as requisições vêm do app de verdade (bloqueia robôs/scripts).
+// Em localhost usa um "token de depuração": ele aparece no console do navegador e precisa ser
+// cadastrado em Firebase → App Check → Apps → ⋮ → Gerenciar tokens de depuração.
+if (appCheckSiteKey) {
+  if (['localhost', '127.0.0.1'].includes(location.hostname)) self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+  try {
+    initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(appCheckSiteKey), isTokenAutoRefreshEnabled: true });
+  } catch (err) {
+    console.warn('App Check não iniciado:', err);
+  }
+}
 export const auth = getAuth(app);
 export const fs = initializeFirestore(app, {
   localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),

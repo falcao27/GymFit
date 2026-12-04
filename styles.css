@@ -448,3 +448,8 @@ body.ctx .topbar { top: 0; }
 .row.gap > .btn.grow { margin: 12px 0; }
 label.check { color: var(--text); font-size: 14px; margin: 12px 0 4px; }
 label.check input { width: 22px; height: 22px; margin: 0; }
+
+/* reCAPTCHA (App Check): o selo flutuante cobre a barra inferior; o aviso exigido pelo Google fica na tela de login. */
+.grecaptcha-badge { visibility: hidden !important; }
+.recaptcha-note { text-align: center; font-size: 11px; color: var(--muted); margin: 14px 0 0; }
+.recaptcha-note a { color: inherit; }

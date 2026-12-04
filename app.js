@@ -1533,7 +1533,7 @@ function showAuthScreen(mode = inviteFromUrl ? 'signup' : 'login', opts = {}) {
       <form id="a-form" novalidate>
         <label>Seu nome<input id="a-name" autocomplete="name" required value="${esc(opts.name || '')}" /></label>
         <label>E-mail<input id="a-email" type="email" autocomplete="email" required value="${esc(opts.email || '')}" /></label>
-        <label>Senha <span class="muted">(mín. 6 caracteres)</span><input id="a-pass" type="password" autocomplete="new-password" minlength="6" required /></label>
+        <label>Senha <span class="muted">(mín. 8 caracteres)</span><input id="a-pass" type="password" autocomplete="new-password" minlength="8" required /></label>
         ${roleFields}
         <button class="btn primary block" type="submit">Criar conta</button>
       </form>
@@ -1566,6 +1566,9 @@ function showAuthScreen(mode = inviteFromUrl ? 'signup' : 'login', opts = {}) {
     <div class="auth-card">
       <div class="auth-brand"><img src="icon.svg" alt="" /><div><b>AppFit</b><span>Treino · Dieta · Progresso</span></div></div>
       ${screens[mode]}
+      <p class="recaptcha-note">Protegido pelo reCAPTCHA do Google —
+        <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Privacidade</a> e
+        <a href="https://policies.google.com/terms" target="_blank" rel="noopener">Termos</a>.</p>
     </div>`;
 
   // Mantém o que já foi digitado ao trocar de aba/papel.
@@ -1607,7 +1610,7 @@ function showAuthScreen(mode = inviteFromUrl ? 'signup' : 'login', opts = {}) {
         creatingAccount = true;
         let user = auth().currentUser;
         if (mode === 'signup') {
-          if (!v.email || pass.length < 6) { creatingAccount = false; return fail('Informe e-mail e uma senha com pelo menos 6 caracteres.'); }
+          if (!v.email || pass.length < 8) { creatingAccount = false; return fail('Informe e-mail e uma senha com pelo menos 8 caracteres.'); }
           user = await acct.signup({ name, email: v.email.trim(), password: pass });
         }
         try {

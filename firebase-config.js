@@ -11,3 +11,7 @@ export const firebaseConfig = {
   appId: "1:791315520769:web:b5f27a74a6c9c69e978f00",
   measurementId: "G-23HDE2YVJ6"
 };
+
+// Firebase App Check com Fraud Defense (reCAPTCHA Enterprise): chave DO SITE (pública), criada no
+// Google Cloud → Segurança → Fraud Defense / reCAPTCHA. Enquanto estiver vazia, o App Check fica desligado.
+export const appCheckSiteKey = '6Ld5ST8uAAAAAPy3g8N8hDk6nDfCw6PHXJ6jtvaH';
