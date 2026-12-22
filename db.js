@@ -4,7 +4,7 @@
 // - Vídeos e fotos: ficam só no aparelho (IndexedDB local).
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import { getAuth } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
-import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app-check.js';
+import { initializeAppCheck, ReCaptchaEnterpriseProvider, getToken } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app-check.js';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, collection, getDoc, getDocs, getDocFromCache, getDocsFromCache, setDoc, deleteDoc, writeBatch,
@@ -16,14 +16,57 @@ export const app = initializeApp(firebaseConfig);
 // App Check (Fraud Defense / reCAPTCHA Enterprise): prova para o Firebase que as requisições vêm do app de verdade (bloqueia robôs/scripts).
 // Em localhost usa um "token de depuração": ele aparece no console do navegador e precisa ser
 // cadastrado em Firebase → App Check → Apps → ⋮ → Gerenciar tokens de depuração.
+// O login e o Firestore esperam esta prova. Sem internet o reCAPTCHA nunca responde e o app ficaria em branco,
+// então aqui ele desiste: o SDK segue com os dados do aparelho e pede a prova de novo quando a conexão volta.
+let recaptchaDown = false; // o script falhou e ainda não há nova tentativa em andamento
+const recaptchaWaiters = new Set();
+class OfflineSafeProvider extends ReCaptchaEnterpriseProvider {
+  async getToken(...args) {
+    if (!navigator.onLine || recaptchaDown) throw new Error('sem internet');
+    let timer, stop;
+    const giveUp = new Promise((_, no) => {
+      stop = () => no(new Error('reCAPTCHA não respondeu'));
+      recaptchaWaiters.add(stop); // falhou: desiste na hora
+      timer = setTimeout(stop, 15_000); // rede muda: não espera para sempre
+    });
+    try { return await Promise.race([super.getToken(...args), giveUp]); } finally { clearTimeout(timer); recaptchaWaiters.delete(stop); }
+  }
+}
+let appCheck = null;
 if (appCheckSiteKey) {
   if (['localhost', '127.0.0.1'].includes(location.hostname)) self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
   try {
-    initializeAppCheck(app, { provider: new ReCaptchaEnterpriseProvider(appCheckSiteKey), isTokenAutoRefreshEnabled: true });
+    appCheck = initializeAppCheck(app, { provider: new OfflineSafeProvider(appCheckSiteKey), isTokenAutoRefreshEnabled: true });
+    retryRecaptcha();
   } catch (err) {
     console.warn('App Check não iniciado:', err);
   }
 }
+// Se o app abrir sem internet, o script do reCAPTCHA falha e o SDK não tenta de novo: o Firestore ficaria esperando a prova
+// para sempre e nada seria enviado quando a conexão voltasse. Aqui o script é carregado de novo e o SDK é avisado.
+function retryRecaptcha() {
+  const first = document.querySelector('script[src^="https://www.google.com/recaptcha/enterprise.js"]');
+  if (!first) return;
+  const failed = () => { recaptchaDown = true; recaptchaWaiters.forEach((stop) => stop()); };
+  let busy = false;
+  const retry = () => {
+    if (busy) return;
+    if (!navigator.onLine) return window.addEventListener('online', retry, { once: true });
+    busy = true; recaptchaDown = false;
+    const s = document.createElement('script');
+    s.src = first.src;
+    s.onload = () => first.dispatchEvent(new Event('load'));
+    s.onerror = () => { failed(); busy = false; s.remove(); setTimeout(retry, 10_000); };
+    document.head.appendChild(s);
+  };
+  first.addEventListener('error', () => {
+    failed();
+    window.addEventListener('online', retry, { once: true });
+    if (navigator.onLine) setTimeout(retry, 10_000);
+  }, { once: true });
+}
+/** Prova do App Check para as funções /api (elas leem o Firestore em nome do usuário). null se não houver. */
+export const appCheckToken = () => (appCheck ? getToken(appCheck).then((t) => t.token).catch(() => null) : Promise.resolve(null));
 export const auth = getAuth(app);
 export const fs = initializeFirestore(app, {
   localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
@@ -59,6 +102,18 @@ function refreshInBackground(path, fetcher) {
   fetchedAt.set(path, Date.now());
   fetcher().catch(() => fetchedAt.delete(path));
 }
+/** Pede ao servidor, mas não fica preso: sem internet, ou se demorar, usa o que está no aparelho (se houver). */
+export async function serverOrCache(server, cache, ms = 2500) {
+  const saved = async () => {
+    const s = await cache().catch(() => null);
+    return s && (s.docs ? !s.empty : s.exists()) ? s : null;
+  };
+  if (!navigator.onLine) return (await saved()) || server();
+  const live = server();
+  live.catch(() => {});
+  const first = await Promise.race([live, new Promise((ok) => setTimeout(ok, ms, null))]);
+  return first || (await saved()) || live;
+}
 const parentPath = (path) => path.split('/').slice(0, -1).join('/');
 const MISSING = { exists: () => false, data: () => undefined };
 async function readDoc(r) {
@@ -73,7 +128,14 @@ async function readDoc(r) {
       if (parentKnown && !fetchedAt.has(r.path)) return MISSING;
     }
   }
-  const snap = await getDoc(r);
+  let snap;
+  try {
+    snap = await serverOrCache(() => getDoc(r), () => getDocFromCache(r));
+  } catch (err) {
+    // Sem internet, o SDK dá erro para documento que não existe. Com a coleção no aparelho, é só isso mesmo.
+    if (err?.code === 'unavailable' && parentKnown) return MISSING;
+    throw err;
+  }
   fetchedAt.set(r.path, Date.now());
   return snap;
 }
@@ -85,7 +147,7 @@ async function readDocs(c) {
       return snap;
     } catch { /* cache indisponível: busca no servidor */ }
   }
-  const snap = await getDocs(c);
+  const snap = await serverOrCache(() => getDocs(c), () => getDocsFromCache(c));
   fetchedAt.set(c.path, Date.now());
   return snap;
 }
@@ -161,6 +223,7 @@ async function local(mode, fn) {
     const req = fn(tx.objectStore('blobs'));
     tx.oncomplete = () => resolve(req ? req.result : undefined);
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Gravação cancelada')); // ex.: sem espaço no aparelho
   });
 }
 export async function saveBlob(blob) {

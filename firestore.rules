@@ -79,6 +79,32 @@ service cloud.firestore {
         allow read, write: if store in ['kv', 'workouts', 'sessions', 'meals', 'weights']
           && (isSelf(uid) || isPersonalOf(uid));
       }
+
+      // Avaliações físicas: a pessoa consulta; só o personal dela registra, corrige ou exclui.
+      match /assessments/{docId} {
+        allow read: if isSelf(uid) || isPersonalOf(uid);
+        allow write: if isPersonalOf(uid);
+      }
+    }
+
+    // IA: quem liberou foi o dono do app, pelo Console (nenhum usuário consegue criar ou alterar).
+    match /aiAccess/{tid} {
+      allow get: if hasMe() && me().get('tenantId', null) == tid;
+    }
+
+    // IA: contadores de uso. Só sobem, de 1 em 1; ninguém zera nem apaga.
+    function startsAtOne() { return request.resource.data.keys().hasOnly(['count']) && request.resource.data.count == 1; }
+    function addsOne() { return request.resource.data.keys().hasOnly(['count']) && request.resource.data.count == resource.data.count + 1; }
+    match /aiUserUsage/{uid}/days/{day} {
+      allow get: if isSelf(uid);
+      allow create: if isSelf(uid) && startsAtOne();
+      allow update: if isSelf(uid) && addsOne();
+    }
+    match /aiTenantUsage/{tid}/months/{month} {
+      function inTenant() { return hasMe() && me().get('tenantId', null) == tid; }
+      allow get: if inTenant();
+      allow create: if inTenant() && startsAtOne();
+      allow update: if inTenant() && addsOne();
     }
 
     match /tenants/{tid} {

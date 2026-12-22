@@ -1,7 +1,9 @@
 import { db, uid, saveBlob, blobUrl, getBlob, delBlob, STORES, setDataOwner, dataOwner, setWriteErrorHandler } from './db.js';
 import * as acct from './auth.js';
-import { ACTIVITY, GOALS, FOODS, SLOTS, calcTargets, buildPlan, food, itemFromFood, sumItems, matchFood, parseFoodLines, kcalStatus } from './nutrition.js';
+import { ACTIVITY, GOALS, FOODS, SLOTS, calcTargets, buildPlan, food, itemFromFood, sumItems, parseFoodLines, kcalStatus } from './nutrition.js';
+import { resolveLine, suggestFoods } from './measures.js';
 import { lineChart, barChart, dataTable } from './charts.js';
+import { createAssessmentScreen } from './assessment.js';
 
 /* ---------------- utilidades ---------------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -36,6 +38,7 @@ function openSheet(title, html) {
   return body;
 }
 function closeSheet() {
+  discardMedia();
   $('#sheet').hidden = true;
   document.body.classList.remove('locked');
   $('#sheet-body').innerHTML = '';
@@ -43,8 +46,47 @@ function closeSheet() {
   $('#sheet-body').onchange = null;
   $('#sheet-body').oninput = null;
 }
-$('#sheet-close').onclick = closeSheet;
-$('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSheet(); });
+// Fechar no X ou tocando fora: avisa se há vídeo/foto novo que ainda não foi salvo.
+const dismissSheet = () => {
+  if ((draftMedia.size || savingMedia) && !confirm('O vídeo ou a foto que você adicionou ainda não foi salvo. Sair sem salvar?')) return;
+  closeSheet();
+};
+$('#sheet-close').onclick = dismissSheet;
+$('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') dismissSheet(); });
+
+/* Vídeos e fotos em edição: o arquivo antigo só é apagado DEPOIS de salvar; se a pessoa desistir, só o novo é descartado. */
+let draftMedia = new Set(); // arquivos novos, ainda sem registro salvo que aponte para eles
+let oldMedia = new Set(); // arquivos trocados ou removidos nesta edição
+let savingMedia = 0;
+let sheetGen = 0; // muda quando a janela fecha
+/** Guarda o arquivo novo. Retorna o id, ou null se não deu (avisa a pessoa; o anterior continua intacto). */
+async function addMedia(blob) {
+  const gen = sheetGen;
+  let id = null;
+  savingMedia++;
+  try {
+    id = await saveBlob(blob);
+  } catch (err) {
+    if (gen === sheetGen) toast(err?.name === 'QuotaExceededError' ? 'Sem espaço no aparelho para guardar o arquivo.' : 'Não consegui guardar o arquivo neste aparelho.', 4000);
+  } finally { savingMedia--; }
+  if (id && gen !== sheetGen) { await delBlob(id); return null; } // fechou a janela durante a gravação
+  if (id) draftMedia.add(id);
+  return id;
+}
+/** Chamar depois de salvar o registro: apaga o que ele deixou de usar. */
+async function commitMedia(inUse) {
+  const drop = [...oldMedia, ...draftMedia].filter((id) => !inUse.includes(id));
+  draftMedia = new Set(); oldMedia = new Set();
+  for (const id of drop) await delBlob(id).catch(() => {});
+}
+function discardMedia() {
+  sheetGen++;
+  for (const id of draftMedia) delBlob(id).catch(() => {});
+  draftMedia = new Set(); oldMedia = new Set();
+}
+const replaceMedia = (id) => { if (id) oldMedia.add(id); }; // some só quando salvar
+const mediaBusy = () => savingMedia > 0 && (toast('Aguarde: o arquivo ainda está sendo guardado.'), true);
+const videosOf = (w) => (w?.exercises || []).map((e) => e.videoId).filter(Boolean);
 
 function delegate(root, handlers) {
   root.onclick = (e) => {
@@ -103,8 +145,8 @@ function updateCtxBanner() {
   } else b.hidden = true;
   document.body.classList.toggle('ctx', viewingOther());
 }
-function enterAluno(a) {
-  viewing = a; setDataOwner(a.uid); updateCtxBanner(); db.warm(); go('inicio');
+function enterAluno(a, dest = 'inicio') {
+  viewing = a; setDataOwner(a.uid); updateCtxBanner(); db.warm(); go(dest);
 }
 function exitAluno() {
   viewing = null; setDataOwner(me.uid); updateCtxBanner(); go('alunos');
@@ -113,7 +155,7 @@ function exitAluno() {
 /* ---------------- navegação ---------------- */
 let tab = 'inicio';
 const view = $('#view');
-const TITLES = { alunos: 'Meus alunos', inicio: 'Início', treino: 'Treinos', dieta: 'Alimentação', progresso: 'Progresso', perfil: 'Perfil', sessao: 'Treino' };
+const TITLES = { alunos: 'Meus alunos', inicio: 'Início', treino: 'Treinos', dieta: 'Alimentação', progresso: 'Progresso', perfil: 'Perfil', sessao: 'Treino', avaliacao: 'Avaliação física' };
 
 document.querySelectorAll('.tabbar button').forEach((b) => (b.onclick = () => go(b.dataset.tab)));
 
@@ -136,10 +178,11 @@ async function go(t) {
   document.body.classList.toggle('home', t === 'inicio');
   document.body.classList.toggle('in-session', t === 'sessao');
   $('.tabbar [data-tab="dieta"]').hidden = ownPersonal();
+  $('.tabbar [data-tab="avaliacao"]').hidden = !isPersonal();
   if (t === 'dieta' && ownPersonal()) return go('inicio');
-  view.onclick = null; view.onchange = null;
+  view.onclick = null; view.onchange = null; view.oninput = null;
   try {
-    await ({ alunos: renderAlunos, inicio: renderInicio, treino: renderTreino, dieta: renderDieta, progresso: renderProgresso, perfil: renderPerfil, sessao: renderSessao })[t](tk);
+    await ({ alunos: renderAlunos, inicio: renderInicio, treino: renderTreino, dieta: renderDieta, progresso: renderProgresso, perfil: renderPerfil, sessao: renderSessao, avaliacao: assessments.render })[t](tk);
   } finally {
     if (!isStale(tk)) clearTimeout(loadingTimer);
   }
@@ -239,7 +282,7 @@ async function renderInicio(tk = navToken) {
       ${ownPersonal() ? '' : tile('dieta', 'dieta', 'Dieta')}
       ${ownPersonal() ? '' : tile('refeicao', 'foto', 'Registrar refeição')}
       ${tile('progresso', 'progresso', viewingOther() ? 'Progresso' : 'Meu progresso')}
-      ${isPersonal() && !viewingOther() ? '' : tile('avaliacao', 'avaliacao', 'Avaliações')}
+      ${tile('avaliacao', 'avaliacao', 'Avaliação física')}
       ${tile('perfil', 'perfil', 'Perfil')}
     </div>
     <div class="mini-stats">
@@ -265,7 +308,7 @@ async function renderInicio(tk = navToken) {
     dieta: () => go('dieta'),
     progresso: () => go('progresso'),
     perfil: () => go('perfil'),
-    avaliacao: async () => { await go('progresso'); $('#w-kg')?.focus(); },
+    avaliacao: () => go('avaliacao'),
     refeicao: async () => {
       dietDate = dateKey();
       await go('dieta');
@@ -296,9 +339,9 @@ function editAvatar(p) {
     if (e.target.id !== 'avatar-in' || !e.target.files[0]) return;
     try {
       const blob = await compressImage(e.target.files[0], 400, 0.85);
-      if (p.photoId) await delBlob(p.photoId);
+      const old = p.photoId;
       p.photoId = await saveBlob(blob);
-      await db.put('kv', p); closeSheet(); renderInicio();
+      await db.put('kv', p); await delBlob(old); closeSheet(); renderInicio();
     } catch { toast('Não consegui abrir esta imagem.'); }
   };
   delegate(body, {
@@ -423,16 +466,18 @@ function editWorkout(w) {
     addEx: () => { syncFields(); editExercise(w, { id: uid(), name: '', sets: 3, reps: '10', load: '', rest: 60, notes: '' }); },
     editEx: (d) => { syncFields(); editExercise(w, structuredClone(w.exercises[+d.i])); },
     up: (d) => { syncFields(); const i = +d.i; if (i > 0) [w.exercises[i - 1], w.exercises[i]] = [w.exercises[i], w.exercises[i - 1]]; editWorkout(w); },
-    rmEx: async (d) => {
+    rmEx: (d) => {
       syncFields();
       const [ex] = w.exercises.splice(+d.i, 1);
-      if (ex.videoId) await delBlob(ex.videoId);
+      replaceMedia(ex.videoId);
       editWorkout(w);
     },
     save: async () => {
       syncFields();
       if (!w.name) return toast('Dê um nome ao treino.');
-      await db.put('workouts', w); closeSheet(); toast('Treino salvo!'); renderTreino();
+      await db.put('workouts', w);
+      await commitMedia(videosOf(w));
+      closeSheet(); toast('Treino salvo!'); renderTreino();
     },
   });
 }
@@ -479,14 +524,18 @@ async function editExercise(w, ex) {
     if (file.size > 300 * 1024 * 1024) return toast('Vídeo muito grande (máx. 300 MB).');
     toast('Salvando vídeo...');
     read();
-    if (ex.videoId) await delBlob(ex.videoId);
-    ex.videoId = await saveBlob(file);
+    const id = await addMedia(file);
+    if (!id) { e.target.value = ''; return; }
+    read(); // o que foi digitado enquanto gravava
+    replaceMedia(ex.videoId);
+    ex.videoId = id;
     editExercise(w, ex);
   };
   delegate(body, {
-    rmVid: async () => { read(); if (ex.videoId) await delBlob(ex.videoId); ex.videoId = null; ex.videoUrl = ''; editExercise(w, ex); },
-    back: () => editWorkout(w),
+    rmVid: () => { if (mediaBusy()) return; read(); replaceMedia(ex.videoId); ex.videoId = null; ex.videoUrl = ''; editExercise(w, ex); },
+    back: () => { if (!mediaBusy()) editWorkout(w); },
     ok: () => {
+      if (mediaBusy()) return;
       read();
       if (!ex.name) return toast('Informe o nome do exercício.');
       const i = w.exercises.findIndex((e) => e.id === ex.id);
@@ -1064,6 +1113,24 @@ async function editMeal(m, profile, msg = '') {
         : `<p class="check warn">⚠️ Alimentos somam ${Math.round(itemsG)} g, <b>${Math.round(-gap)} g a mais</b> que a balança (${scale} g). Confira os gramas.</p>`;
   const stale = m.items.some((i) => i.fromDesc) && m.desc.trim() !== (m.calcDesc || '').trim();
 
+  // Linhas que o app não conseguiu calcular sozinho: a pessoa escolhe o alimento e/ou informa os gramas.
+  const pending = stale ? [] : m.pending || [];
+  const pendingHtml = !pending.length ? '' : `
+    <section class="card inner">
+      <h3>Falta completar (${pending.length})</h3>
+      ${pending.map((x, k) => `<div class="pend">
+        <b>${esc(x.text)}</b>
+        <p class="muted small">${x.missing === 'food' ? 'Não achei este alimento na tabela. Escolha um parecido ou use o rótulo, mais abaixo.' : 'Quantos gramas?'}</p>
+        ${x.missing === 'food' ? `<div class="row gap wrap">${suggestFoods(x.text).map((f) => `<button class="chip" data-act="pickFood" data-k="${k}" data-n="${esc(f.name)}">${esc(f.name)}</button>`).join('')}</div>` : ''}
+        <div class="add-food">
+          <input id="pd-f${k}" list="foods-dl" aria-label="Alimento" placeholder="Buscar alimento..." value="${esc(x.food || '')}" />
+          <input id="pd-g${k}" type="text" inputmode="decimal" aria-label="Gramas" placeholder="g" value="${esc(x.grams || '')}" />
+          <button class="btn ghost" data-act="usePending" data-k="${k}" aria-label="Usar ${esc(x.text)}">✓</button>
+        </div>
+      </div>`).join('')}
+      <button class="btn ai block" data-act="calcAI">✨ Calcular estes com IA (opcional)</button>
+    </section>`;
+
   const body = openSheet('Refeição', `
     <div class="grid2">
       <label>Refeição<select id="m-slot">
@@ -1081,21 +1148,23 @@ async function editMeal(m, profile, msg = '') {
       <label class="btn ghost file">🖼 Galeria<input type="file" accept="image/*" id="m-gal" hidden /></label>
     </div>
     <label>Peso total na balança (g)
-      <input id="m-total" type="text" inputmode="decimal" value="${scale || ''}" placeholder="${photo ? 'vazio = a IA lê o visor da foto' : 'ex.: 450'}" /></label>
+      <input id="m-total" type="text" inputmode="decimal" value="${scale || ''}" placeholder="${photo ? 'digite o número do visor' : 'ex.: 450'}" /></label>
+    ${photo && !scale ? '<button class="chip" data-act="readScale">✨ Ler o visor com IA (opcional)</button>' : ''}
 
     <h3 class="section">2. Quanto tem de cada alimento?</h3>
-    <label>Um alimento por linha, com os gramas
-      <textarea id="m-desc" rows="4" placeholder="Arroz branco 150 g&#10;Feijão 100 g&#10;Frango grelhado 120 g&#10;Salada 80 g">${esc(m.desc)}</textarea></label>
+    <label>Um alimento por linha, em gramas ou medida caseira
+      <textarea id="m-desc" rows="4" placeholder="Arroz branco 150 g&#10;1 concha de feijão&#10;2 ovos&#10;1 colher de sopa de azeite&#10;200 ml de leite">${esc(m.desc)}</textarea></label>
     <button class="btn primary block" data-act="calc">🧮 Calcular calorias</button>
     <p id="ai-status" class="hint" ${msg ? '' : 'hidden'}>${esc(msg)}</p>
     ${stale ? '<p class="check warn">✏️ A descrição mudou — toque em <b>Calcular calorias</b> de novo.</p>' : ''}
 
+    ${pendingHtml}
     <h3 class="section">3. Resultado</h3>
-    ${m.items.length ? '' : '<p class="muted small">Descreva os alimentos acima e toque em Calcular. Os alimentos da tabela TACO são calculados no aparelho; os outros, pela IA.</p>'}
+    ${m.items.length ? '' : '<p class="muted small">Descreva os alimentos acima e toque em Calcular. O cálculo é feito no próprio app, sem internet.</p>'}
     <ul class="items">
       ${m.items.map((i, idx) => `
         <li>
-          <div class="grow"><b>${esc(i.name)}</b><br><small class="muted">${Math.round(+i.kcal || 0)} kcal · P ${n1(+i.p || 0)} · C ${n1(+i.c || 0)} · G ${n1(+i.f || 0)}</small></div>
+          <div class="grow"><b>${esc(i.name)}</b><br><small class="muted">${i.measure ? `≈ ${esc(i.measure)} · ` : ''}${Math.round(+i.kcal || 0)} kcal · P ${n1(+i.p || 0)} · C ${n1(+i.c || 0)} · G ${n1(+i.f || 0)}</small></div>
           <input type="number" inputmode="numeric" class="grams" data-idx="${idx}" value="${esc(i.grams)}" aria-label="Gramas" /><span class="small">g</span>
           <button class="icon-btn" data-act="rm" data-idx="${idx}" aria-label="Remover">✕</button>
         </li>`).join('')}
@@ -1142,8 +1211,11 @@ async function editMeal(m, profile, msg = '') {
       read();
       try {
         const blob = await compressImage(file);
-        if (m.photoId) await delBlob(m.photoId);
-        m.photoId = await saveBlob(blob);
+        const id = await addMedia(blob);
+        if (!id) { el.value = ''; return; }
+        read();
+        replaceMedia(m.photoId);
+        m.photoId = id;
       } catch {
         toast('Não consegui abrir esta imagem.');
       }
@@ -1154,6 +1226,7 @@ async function editMeal(m, profile, msg = '') {
       const g = +el.value;
       if (g > 0 && it.grams > 0) {
         const k = g / it.grams;
+        delete it.measure; delete it.rest;
         Object.assign(it, { grams: g, kcal: Math.round(it.kcal * k), p: r1(it.p * k), c: r1(it.c * k), f: r1(it.f * k) });
       }
       editMeal(m, profile);
@@ -1162,8 +1235,92 @@ async function editMeal(m, profile, msg = '') {
     }
   };
 
+  // Troca a linha incompleta por "Alimento 120 g" na descrição e recalcula.
+  const usePending = (k) => {
+    const f = food($('#pd-f' + k, body).value.trim());
+    const g = parseNum($('#pd-g' + k, body).value);
+    if (!f) return toast('Escolha um alimento da lista.');
+    if (!(g > 0 && g <= 5000)) return toast('Informe os gramas.');
+    read();
+    const lines = parseFoodLines(m.desc).map((l) => l.text);
+    const at = lines[pending[k].i] === pending[k].text ? pending[k].i : lines.indexOf(pending[k].text);
+    if (at < 0) return toast('A lista mudou. Toque em Calcular de novo.');
+    lines[at] = `${f.name} ${fmtNumIn(Math.round(g))} g`;
+    m.desc = lines.join('\n');
+    calcMeal();
+  };
+
+  // Calcula tudo no aparelho. A IA só é chamada quando a pessoa toca num botão de IA (ai: linhas que faltaram; scale: visor da balança).
+  const calcMeal = async ({ ai = false, scale: readDisplay = false } = {}, btn = null) => {
+    const lines = parseFoodLines(m.desc);
+    if (!lines.length && !readDisplay) return toast('Escreva os alimentos, um por linha.');
+    const extra = m.items.filter((i) => !i.fromDesc); // itens da tabela/rótulo continuam
+    const gramsOf = (arr) => arr.reduce((a, i) => a + (+i.grams || 0), 0);
+    // Linha que não mudou mantém o item: preserva gramas corrigidos à mão e não paga a IA de novo.
+    const before = m.items.filter((i) => i.fromDesc && i.src && !i.rest);
+    const slots = lines.map((l) => {
+      const old = before.findIndex((i) => i.src === l.text);
+      if (old >= 0) return before.splice(old, 1)[0];
+      const r = resolveLine(l);
+      if (!r.missing) return { ...itemFromFood(r.food, r.grams), fromDesc: true, src: l.text, ...(r.measure ? { measure: r.measure } : {}) };
+      return null;
+    });
+    const missing = () => lines.map((l, i) => ({ l, i })).filter((x) => !slots[x.i]).map(({ l, i }) => {
+      const r = resolveLine(l);
+      return { i, text: l.text, missing: r.missing, food: r.food?.name || '', grams: r.grams || '' };
+    });
+    // Uma linha sem gramas + peso da balança conhecido: ela fica com o que sobra.
+    const fillRest = () => {
+      const miss = missing();
+      const rest = Math.round((m.scaleTotal || 0) - gramsOf(extra) - gramsOf(slots.filter(Boolean)));
+      if (miss.length === 1 && miss[0].food && !miss[0].grams && rest > 0) slots[miss[0].i] = { ...itemFromFood(food(miss[0].food), rest), fromDesc: true, src: miss[0].text, rest: true };
+    };
+    fillRest();
+
+    let note = '';
+    const ask = ai ? missing() : [];
+    if (ask.length || readDisplay) {
+      const status = $('#ai-status', body);
+      status.hidden = false; status.textContent = '✨ Consultando a IA... isso pode levar alguns segundos.';
+      if (btn) btn.disabled = true;
+      try {
+        const photoBlob = m.photoId ? await getBlob(m.photoId) : null;
+        const image = photoBlob && (readDisplay || !m.scaleTotal) ? await blobToBase64(await compressImage(photoBlob, 1024, 0.85)) : null;
+        const { analyzeMeal } = await import('./ai.js');
+        const r = await analyzeMeal({ image, foods: ask.map((x) => x.text), total: m.scaleTotal || 0, known: gramsOf(extra) + gramsOf(slots.filter(Boolean)) });
+        if (!m.scaleTotal && r.pesoBalanca > 0) { m.scaleTotal = r.pesoBalanca; note = `⚖️ A IA leu ${r.pesoBalanca} g na balança.`; } else if (readDisplay) note = '⚠️ Não consegui ler o visor da balança. Digite o peso total.';
+        if (ask.length) {
+          if ((r.itens || []).length === ask.length) {
+            ask.forEach((x, k) => { slots[x.i] = { ...r.itens[k], fromDesc: true, ai: true, src: x.text }; });
+            note += (note ? ' ' : '') + '✨ Itens calculados pela IA: confira os gramas.';
+          } else note += (note ? ' ' : '') + '⚠️ A IA não respondeu todos os itens. Complete abaixo.';
+        }
+        fillRest();
+      } catch (err) { note = `⚠️ ${err.message || 'Falha na IA.'}`; }
+    }
+    m.items = [...slots.filter(Boolean), ...extra];
+    m.pending = missing();
+    m.calcDesc = m.desc;
+    if (!note && m.items.some((i) => i.measure)) note = 'Medidas caseiras são médias (≈). Se pesou o alimento, corrija os gramas abaixo.';
+    editMeal(m, profile, note);
+  };
+
   delegate(body, {
-    rm: (d) => { read(); m.items.splice(+d.idx, 1); editMeal(m, profile); },
+    rm: (d) => {
+      read();
+      const [it] = m.items.splice(+d.idx, 1);
+      // Tira também a linha da descrição, para o item não voltar no próximo cálculo.
+      if (it?.src && m.desc.trim() === (m.calcDesc || '').trim()) {
+        const lines = parseFoodLines(m.desc).map((l) => l.text);
+        const at = lines.indexOf(it.src);
+        if (at >= 0) {
+          lines.splice(at, 1);
+          m.desc = m.calcDesc = lines.join('\n');
+          (m.pending || []).forEach((x) => { if (x.i > at) x.i--; });
+        }
+      }
+      editMeal(m, profile);
+    },
     addFood: () => {
       const f = food($('#f-q', body).value);
       const g = +$('#f-g', body).value;
@@ -1179,67 +1336,21 @@ async function editMeal(m, profile, msg = '') {
       m.items.push({ name, grams: v('#x-g'), kcal: v('#x-k'), p: v('#x-p'), c: v('#x-c'), f: v('#x-f') });
       editMeal(m, profile);
     },
-    calc: async (d, btn) => {
-      read();
-      const lines = parseFoodLines(m.desc);
-      const needScale = !m.scaleTotal && m.photoId;
-      if (!lines.length && !needScale) return toast('Escreva os alimentos e os gramas (um por linha).');
-      const status = $('#ai-status', body);
-      const extra = m.items.filter((i) => !i.fromDesc); // itens da tabela/rótulo continuam
-      const gramsOf = (arr) => arr.reduce((a, i) => a + (+i.grams || 0), 0);
-
-      // 1) No aparelho: linhas com gramas e alimento da tabela TACO.
-      const slots = lines.map((l) => {
-        const f = l.grams ? matchFood(l.name) : null;
-        return f ? { ...itemFromFood(f, l.grams), fromDesc: true } : null;
-      });
-      let pending = lines.map((l, i) => ({ l, i })).filter((x) => !slots[x.i]);
-      // Uma linha sem gramas + peso da balança conhecido: ela fica com o que sobra.
-      if (m.scaleTotal && pending.length === 1 && !pending[0].l.grams) {
-        const f = matchFood(pending[0].l.name);
-        const rest = Math.round(m.scaleTotal - gramsOf(extra) - gramsOf(slots.filter(Boolean)));
-        if (f && rest > 0) { slots[pending[0].i] = { ...itemFromFood(f, rest), fromDesc: true }; pending = []; }
-      }
-
-      // 2) O resto (alimentos fora da tabela, quantidades em unidades, leitura do visor) vai para a IA.
-      let note = '';
-      if (pending.length || needScale) {
-        if (!navigator.onLine) {
-          note = pending.length
-            ? `⚠️ Sem internet: não calculei ${pending.map((x) => `"${x.l.text}"`).join(', ')}. Use a tabela/rótulo abaixo ou tente com internet.`
-            : '⚠️ Sem internet para ler a balança — digite o peso total.';
-        } else {
-          status.hidden = false; status.textContent = '✨ Calculando com a IA... isso pode levar alguns segundos.';
-          btn.disabled = true;
-          try {
-            let image = null;
-            const photoBlob = m.photoId ? await getBlob(m.photoId) : null;
-            if (photoBlob) image = await blobToBase64(await compressImage(photoBlob, 1024, 0.85));
-            const { analyzeMeal } = await import('./ai.js');
-            const r = await analyzeMeal({
-              image, foods: pending.map((x) => x.l.text), total: m.scaleTotal || 0,
-              known: gramsOf(extra) + gramsOf(slots.filter(Boolean)),
-            });
-            if (!m.scaleTotal && r.pesoBalanca > 0) m.scaleTotal = r.pesoBalanca;
-            const aiItems = (r.itens || []).map((i) => ({ ...i, fromDesc: true, ai: true }));
-            if (aiItems.length === pending.length) pending.forEach((x, k) => { slots[x.i] = aiItems[k]; });
-            else slots.push(...aiItems);
-            note = pending.length ? '✨ Itens fora da tabela calculados pela IA — confira os gramas.' : '';
-            if (needScale) note += (note ? ' ' : '') + (r.pesoBalanca > 0 ? `⚖️ A IA leu ${r.pesoBalanca} g na balança.` : '⚠️ Não consegui ler o visor da balança — digite o peso total.');
-          } catch (err) {
-            note = `⚠️ ${err.message || 'Falha na IA.'}${pending.length ? ` Não calculados: ${pending.map((x) => `"${x.l.text}"`).join(', ')} — use a tabela/rótulo abaixo.` : ''}`;
-          }
-        }
-      }
-      m.items = [...slots.filter(Boolean), ...extra];
-      m.calcDesc = m.desc;
-      editMeal(m, profile, note);
-    },
+    calc: () => { read(); calcMeal(); },
+    calcAI: (d, btn) => { read(); calcMeal({ ai: true }, btn); },
+    readScale: (d, btn) => { read(); calcMeal({ scale: true }, btn); },
+    pickFood: (d) => { $('#pd-f' + d.k, body).value = d.n; const g = $('#pd-g' + d.k, body); if (g.value) usePending(+d.k); else { g.focus(); toast('Agora informe os gramas.'); } },
+    usePending: (d) => usePending(+d.k),
     save: async () => {
+      if (mediaBusy()) return;
       read();
       if (m.desc.trim() && m.desc.trim() !== (m.calcDesc || '').trim()) return toast('Toque em "Calcular calorias" antes de salvar.');
-      if (!m.items.length) return toast('Descreva os alimentos com os gramas e toque em Calcular.');
-      await db.put('meals', m); closeSheet(); toast('Refeição salva!'); renderDieta();
+      if (!m.items.length) return toast(pending.length ? 'Complete os alimentos que faltam.' : 'Descreva os alimentos e toque em Calcular.');
+      if (pending.length && !confirm(`Não calculado: ${pending.map((x) => x.text).join(', ')}. Salvar mesmo assim, sem contar?`)) return;
+      const { pending: _, ...meal } = m;
+      await db.put('meals', meal);
+      await commitMedia([meal.photoId]);
+      closeSheet(); toast('Refeição salva!'); renderDieta();
     },
   });
 }
@@ -1482,6 +1593,7 @@ async function renderPerfil(tk = navToken) {
     export: async () => {
       const data = { app: 'appfit', exportedAt: new Date().toISOString() };
       for (const s of STORES) data[s] = await db.all(s);
+      data.assessments = await db.all('assessments').catch(() => []); // só cópia: a importação não altera avaliações
       data.kv.push(await getProfile());
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }));
@@ -1523,7 +1635,8 @@ function accountCard() {
       ${aluno && !me.tenantId ? `
         <label>Código do seu personal<input id="acc-code" maxlength="10" autocapitalize="characters" placeholder="ABC123" /></label>
         <button class="btn ghost block" data-act="joinTenant">Entrar no personal</button>` : ''}
-      ${isPersonal() ? `<button class="btn ghost block" data-act="goAlunos">👥 Meus alunos e código de convite</button>` : ''}
+      ${isPersonal() ? `<button class="btn ghost block" data-act="goAlunos">👥 Meus alunos e código de convite</button>
+        <button class="btn ghost block" data-act="goAvaliacao">📋 Avaliação física dos alunos</button>` : ''}
       <button class="btn ghost danger block" data-act="logout">Sair da conta</button>
     </section>`;
 }
@@ -1531,6 +1644,7 @@ function accountCard() {
 function accountHandlers() {
   return {
     goAlunos: () => go('alunos'),
+    goAvaliacao: () => go('avaliacao'),
     logout: async () => {
       if (await getActive() && !confirm('Há um treino em andamento. Ele continua salvo na nuvem. Sair mesmo assim?')) return;
       await acct.logout();
@@ -1619,6 +1733,35 @@ async function renderAlunos(tk = navToken) {
     },
   });
 }
+
+/* =========================================================
+   AVALIAÇÃO FÍSICA (tela em assessment.js)
+   ========================================================= */
+// Personal sem aluno aberto: escolhe quem vai avaliar.
+async function renderAssessmentPicker(tk) {
+  let alunos;
+  try { alunos = await acct.listAlunos(me.tenantId); } catch (err) {
+    if (!isStale(tk)) view.innerHTML = `<p class="empty">Não foi possível carregar os alunos.<br>${esc(acct.authMessage(err))}</p>`;
+    return;
+  }
+  if (isStale(tk)) return;
+  view.innerHTML = `
+    <p class="muted">${alunos.length ? 'Escolha o aluno para avaliar ou ver avaliações anteriores.' : 'Você ainda não tem alunos. Envie o convite em Meus alunos.'}</p>
+    ${alunos.map((a) => `
+      <section class="card aluno">
+        <button class="aluno-main" data-act="open" data-uid="${esc(a.uid)}">
+          <span class="grow"><b>${esc(a.name || 'Sem nome')}</b><br><small class="muted">${esc(a.email || '')}</small></span>
+          <span class="muted">›</span>
+        </button>
+      </section>`).join('')}
+    ${alunos.length ? '' : '<button class="btn primary block" data-act="alunos">Ir para Meus alunos</button>'}`;
+  delegate(view, { open: (d) => enterAluno(alunos.find((a) => a.uid === d.uid), 'avaliacao'), alunos: () => go('alunos') });
+}
+const assessments = createAssessmentScreen({
+  $, esc, n1, toast, delegate, view, dateKey, fmtDateLong, openSheet, closeSheet, isStale, go, getProfile,
+  token: () => navToken, canEdit: isPersonal, needsStudent: ownPersonal, renderPicker: renderAssessmentPicker,
+  evaluatorName: () => [me.name, me.tenantName].filter(Boolean).join(' - '),
+});
 
 /* =========================================================
    LOGIN / CADASTRO

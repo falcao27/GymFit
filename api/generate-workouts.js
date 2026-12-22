@@ -2,7 +2,8 @@
 // a partir do nível de experiência, objetivo e dados do perfil.
 // Só responde a usuários logados. Não recebe nome nem e-mail do aluno.
 import { callClaude, claudeError } from './_lib/claude.js';
-import { verifyUser, rateLimiter, configMissing, configMessage, canUseAI } from './_lib/firebase-auth.js';
+import { verifyUser, rateLimiter, configMissing, configMessage } from './_lib/firebase-auth.js';
+import { checkAccess, spend } from './_lib/quota.js';
 
 const allowed = rateLimiter(10); // gerações por hora por usuário
 
@@ -91,9 +92,8 @@ export default async function handler(req, res) {
 
   const uid = await verifyUser(req);
   if (!uid) return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
-  if (!(await canUseAI(uid, req))) {
-    return res.status(403).json({ error: 'A IA está disponível para alunos vinculados a um personal. Entre com o código do seu personal em Perfil → Conta.' });
-  }
+  const access = await checkAccess(uid, req);
+  if (!access.ok) return res.status(access.status).json({ error: access.error });
   if (!allowed(uid)) return res.status(429).json({ error: 'Limite de gerações por hora atingido. Tente mais tarde.' });
 
   const b = req.body || {};
@@ -122,6 +122,10 @@ export default async function handler(req, res) {
     `Lesões/limitações: ${limits || 'nenhuma informada'}`,
     extra ? `Preferências: ${extra}` : null,
   ].filter(Boolean).join('\n');
+
+  // Só conta pedidos válidos.
+  const used = await spend(uid, access, req);
+  if (!used.ok) return res.status(used.status).json({ error: used.error });
 
   let msg;
   try {

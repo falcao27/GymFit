@@ -6,7 +6,8 @@
 //   ANTHROPIC_API_KEY     sua chave da API Anthropic
 //   FIREBASE_PROJECT_ID   o projectId do Firebase (o mesmo do firebase-config.js)
 import { callClaude, claudeError } from './_lib/claude.js';
-import { verifyUser, rateLimiter, configMissing, configMessage, canUseAI } from './_lib/firebase-auth.js';
+import { verifyUser, rateLimiter, configMissing, configMessage } from './_lib/firebase-auth.js';
+import { checkAccess, spend } from './_lib/quota.js';
 
 const SCHEMA = {
   type: 'object',
@@ -60,9 +61,8 @@ export default async function handler(req, res) {
   // 1) Usuário logado?
   const uid = await verifyUser(req);
   if (!uid) return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
-  if (!(await canUseAI(uid, req))) {
-    return res.status(403).json({ error: 'A IA está disponível para alunos vinculados a um personal. Entre com o código do seu personal em Perfil → Conta.' });
-  }
+  const access = await checkAccess(uid, req);
+  if (!access.ok) return res.status(access.status).json({ error: access.error });
   if (!allowed(uid)) return res.status(429).json({ error: 'Limite de análises por hora atingido. Tente mais tarde.' });
 
   // 2) Entrada válida?
@@ -85,7 +85,11 @@ export default async function handler(req, res) {
     lines.length ? `Alimentos:\n${lines.map((l) => '- ' + l).join('\n')}` : 'Alimentos: (nenhum — apenas leia a balança)',
   ].filter(Boolean).join('\n');
 
-  // 3) Claude
+  // 3) Ainda tem limite? (só conta pedidos válidos)
+  const used = await spend(uid, access, req);
+  if (!used.ok) return res.status(used.status).json({ error: used.error });
+
+  // 4) Claude
   let msg;
   try {
     msg = await callClaude({

@@ -497,3 +497,40 @@ button, a, label.btn, .tile, .wd, .chip, select { touch-action: manipulation; }
 .plan-card[open] > summary .chev { transform: rotate(180deg); }
 .plan-card[open] > summary { margin-bottom: 8px; }
 textarea { font: inherit; resize: vertical; }
+
+/* Avaliação física */
+input[aria-invalid="true"] { border-color: var(--danger); }
+details.card > summary { cursor: pointer; }
+.measure { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+.measure-info p { margin: 2px 0 6px; line-height: 1.35; }
+.measure-in { display: flex; gap: 8px; }
+.measure-in label { flex: 1; min-width: 0; margin: 0; font-size: 12px; }
+.measure-in input { padding: 9px 10px; margin-top: 2px; }
+.guide-btn { padding: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; cursor: pointer; background: var(--surface-2); width: 112px; height: 112px; }
+.guide { display: block; width: 100%; height: 100%; --g-skin: #f3d9c4; --g-line: #8b6f5e; background: var(--surface-2); }
+:root[data-theme="dark"] .guide { --g-skin: #d9b89f; --g-line: #4a3a33; }
+.guide-big { max-width: 420px; margin: 0 auto 12px; aspect-ratio: 1; border-radius: 14px; overflow: hidden; }
+.g-line { fill: var(--g-line); stroke: var(--g-line); }
+.g-skin { fill: var(--g-skin); }
+.g-shorts { fill: #0C3269; }
+.g-inner { fill: none; stroke: var(--g-line); stroke-width: 1; stroke-linecap: round; opacity: .55; }
+.g-mark { fill: none; stroke: #c0264b; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.g-mark ellipse { fill: #c0264b55; stroke-width: 1.4; }
+.g-mark circle { fill: #c0264b; stroke: none; }
+.g-tape { fill: none; stroke: #7D4A9B; stroke-width: 6; }
+.g-ticks { fill: none; stroke: #fff; stroke-width: 3; stroke-dasharray: .8 3; }
+/* Faixa "Vendo aluno": nome em uma linha só */
+.ctx-banner > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-banner .chip { flex: none; }
+@media (max-width: 359px) { .measure { grid-template-columns: 88px minmax(0, 1fr); } .guide-btn { width: 88px; height: 88px; } }
+/* Seções da avaliação: abrem só ao tocar no título */
+.av-sec > summary { list-style: none; display: flex; align-items: center; gap: 10px; min-height: 32px; touch-action: manipulation; }
+.av-sec > summary::-webkit-details-marker { display: none; }
+.av-sec > summary h3 { flex: 1; }
+.av-sec > summary .chev { color: var(--muted); font-size: 14px; transition: transform .2s; }
+.av-sec[open] > summary .chev { transform: rotate(180deg); }
+.av-sec[open] > summary { margin-bottom: 8px; }
+/* Refeição: linhas que faltam completar */
+.pend { padding: 10px 0; border-top: 1px solid var(--line); }
+.pend p { margin: 2px 0 6px; }
+.pend .add-food { margin-top: 4px; }

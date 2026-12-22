@@ -6,13 +6,13 @@
 //   users/{uid}               { name, email, role: 'personal'|'aluno', tenantId, ...perfil }
 //   users/{uid}/{workouts|sessions|meals|weights|kv}/{id}            — dados de cada pessoa
 // O personal lê/escreve os dados dos alunos do mesmo tenant (ver firestore.rules).
-import { auth, fs } from './db.js';
+import { auth, fs, serverOrCache } from './db.js';
 import {
   onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signInWithPopup,
   GoogleAuthProvider, sendPasswordResetEmail, sendEmailVerification, updateProfile, signOut,
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 import {
-  doc, collection, getDoc, getDocs, setDoc, updateDoc, writeBatch, query, where, serverTimestamp,
+  doc, collection, getDoc, getDocs, getDocFromCache, getDocsFromCache, setDoc, updateDoc, writeBatch, query, where, serverTimestamp,
   terminate, clearIndexedDbPersistence, waitForPendingWrites,
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js';
 
@@ -43,7 +43,8 @@ export async function signup({ name, email, password }) {
 }
 
 export async function loadMe(uid) {
-  const snap = await getDoc(doc(fs, 'users', uid));
+  const me = doc(fs, 'users', uid);
+  const snap = await serverOrCache(() => getDoc(me), () => getDocFromCache(me));
   return snap.exists() ? snap.data() : null;
 }
 
@@ -103,7 +104,9 @@ export const leaveTenant = (uid) => updateDoc(doc(fs, 'users', uid), { tenantId:
 
 export async function listAlunos(tenantId) {
   const q = query(collection(fs, 'users'), where('tenantId', '==', tenantId), where('role', '==', 'aluno'));
-  const snap = await getDocs(q);
+  const snap = await serverOrCache(() => getDocs(q), () => getDocsFromCache(q));
+  // Sem internet e sem lista guardada: não é o mesmo que não ter alunos.
+  if (snap.empty && snap.metadata.fromCache) throw Object.assign(new Error('offline'), { code: 'unavailable' });
   return snap.docs.map((d) => d.data()).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
 }
 
@@ -126,7 +129,8 @@ export async function regenerateCode(me) {
 
 export async function getTenant(tenantId) {
   if (!tenantId) return null;
-  const snap = await getDoc(doc(fs, 'tenants', tenantId));
+  const ref = doc(fs, 'tenants', tenantId);
+  const snap = await serverOrCache(() => getDoc(ref), () => getDocFromCache(ref));
   return snap.exists() ? { id: tenantId, ...snap.data() } : null;
 }
 
@@ -145,6 +149,7 @@ export function authMessage(err) {
     'auth/popup-blocked': 'O navegador bloqueou a janela do Google. Permita pop-ups e tente de novo.',
     'auth/unauthorized-domain': 'Este domínio não está autorizado no Firebase (Authentication → Settings → Authorized domains).',
     'app/invalid-invite': 'Código de convite inválido.',
+    unavailable: 'Sem internet. Conecte-se uma vez para carregar seus dados neste aparelho.',
     'permission-denied': 'Sem permissão para esta ação.',
   };
   return map[err?.code] || err?.message || 'Algo deu errado. Tente novamente.';

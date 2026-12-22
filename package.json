@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "description": "AppFit — treino, dieta e progresso (PWA multitenant: personal + alunos)",
+  "scripts": { "test": "node --test" },
   "engines": { "node": ">=20" },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",

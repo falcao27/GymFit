@@ -1,17 +1,17 @@
 // Chamadas às funções de IA da Vercel (/api/*). A chave da Anthropic fica no servidor;
 // as funções só atendem usuários logados (token do Firebase).
-import { auth } from './db.js';
+import { auth, appCheckToken } from './db.js';
 
 async function callApi(path, body) {
   const user = auth.currentUser;
   if (!user) throw new Error('Entre na sua conta para usar a IA.');
   if (!navigator.onLine) throw new Error('Sem internet. Tente quando estiver conectado.');
-  const token = await user.getIdToken();
+  const [token, proof] = await Promise.all([user.getIdToken(), appCheckToken()]);
   let res;
   try {
     res = await fetch(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(proof ? { 'X-Firebase-AppCheck': proof } : {}) },
       body: JSON.stringify(body),
     });
   } catch {

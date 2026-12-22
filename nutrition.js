@@ -1,4 +1,5 @@
 // Cálculo de metas e montagem do plano alimentar diário.
+import { FOOD_ROWS } from './foods.js';
 
 export const ACTIVITY = {
   sedentario: { label: 'Sedentário (pouco ou nenhum exercício)', f: 1.2 },
@@ -37,50 +38,8 @@ export function calcTargets(p) {
   };
 }
 
-// Valores aproximados por 100 g (base: Tabela TACO / USDA).
-export const FOODS = [
-  ['Arroz branco cozido', 128, 2.5, 28.1, 0.2],
-  ['Arroz integral cozido', 124, 2.6, 25.8, 1.0],
-  ['Feijão carioca cozido', 76, 4.8, 13.6, 0.5],
-  ['Feijão preto cozido', 77, 4.5, 14.0, 0.5],
-  ['Batata-doce cozida', 77, 0.6, 18.4, 0.1],
-  ['Batata inglesa cozida', 52, 1.2, 11.9, 0.0],
-  ['Mandioca cozida', 125, 0.6, 30.1, 0.3],
-  ['Macarrão cozido', 157, 5.8, 30.9, 0.9],
-  ['Cuscuz de milho cozido', 113, 2.2, 25.3, 0.7],
-  ['Pão francês', 300, 8.0, 58.6, 3.1],
-  ['Pão integral', 253, 9.4, 49.9, 3.7],
-  ['Aveia em flocos', 394, 13.9, 66.6, 8.5],
-  ['Tapioca (goma)', 240, 0.0, 59.5, 0.0],
-  ['Granola', 420, 10.0, 64.0, 14.0],
-  ['Peito de frango grelhado', 159, 32.0, 0.0, 2.5],
-  ['Patinho grelhado', 219, 35.9, 0.0, 7.3],
-  ['Carne moída refogada', 212, 26.7, 0.0, 10.9],
-  ['Tilápia grelhada', 128, 26.2, 0.0, 2.7],
-  ['Atum em água', 118, 26.0, 0.0, 1.0],
-  ['Ovo cozido', 146, 13.3, 0.6, 9.5],
-  ['Clara de ovo cozida', 52, 10.9, 0.7, 0.2],
-  ['Whey protein', 400, 80.0, 8.0, 6.0],
-  ['Iogurte natural', 51, 4.1, 1.9, 3.0],
-  ['Leite desnatado', 35, 3.4, 5.0, 0.1],
-  ['Leite integral', 60, 3.0, 4.7, 3.2],
-  ['Queijo minas frescal', 264, 17.4, 3.2, 20.2],
-  ['Queijo cottage', 98, 11.1, 3.4, 4.3],
-  ['Banana prata', 98, 1.3, 26.0, 0.1],
-  ['Maçã', 56, 0.3, 15.2, 0.0],
-  ['Mamão', 40, 0.5, 10.4, 0.1],
-  ['Morango', 30, 0.9, 6.8, 0.3],
-  ['Laranja', 46, 1.0, 11.5, 0.1],
-  ['Abacate', 96, 1.2, 6.0, 8.4],
-  ['Brócolis cozido', 25, 2.1, 4.4, 0.5],
-  ['Salada (folhas e legumes)', 20, 1.2, 3.8, 0.2],
-  ['Tomate', 15, 1.1, 3.1, 0.2],
-  ['Cenoura crua', 34, 1.3, 7.7, 0.2],
-  ['Azeite de oliva', 884, 0.0, 0.0, 100.0],
-  ['Pasta de amendoim', 588, 25.0, 20.0, 50.0],
-  ['Castanha-do-pará', 643, 14.5, 15.1, 63.5],
-  ['Mel', 309, 0.4, 84.0, 0.0],
-].map(([name, kcal, p, c, f]) => ({ name, kcal, p, c, f }));
+// Alimentos por 100 g (a lista fica em foods.js).
+export const FOODS = FOOD_ROWS.map(([name, kcal, p, c, f]) => ({ name, kcal, p, c, f }));
 
 export const food = (name) => FOODS.find((f) => f.name === name);
 
@@ -101,19 +60,58 @@ export function sumItems(items) {
 
 /* ---------- Descrição "alimento + gramas" → itens ---------- */
 const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]/g, ' ');
-const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'com', 'sem', 'e', 'a', 'o', 'no', 'na', 'em', 'ao']);
-const FOOD_TOKENS = FOODS.map((f) => ({ f, t: norm(f.name).split(/\s+/).filter(Boolean) }));
+const STOP = new Set(['de', 'da', 'do', 'das', 'dos', 'e', 'a', 'o', 'no', 'na', 'em', 'ao', 'file']);
+// Ignora plural e gênero: "ovos" = "ovo", "pães" = "pão", "assada" = "assado", "crua" = "cru".
+const stem = (w) => (w.length > 3 ? w.replace(/(oes|aes)$/, 'ao').replace(/s$/, '') : w).replace(/(ad|id|it)[oa]$/, '$1').replace(/^crua$/, 'cru');
+// "com X" e "sem X" viram uma palavra só: "pão com queijo" não é "pão de queijo", "sem pele" não é "com pele".
+export const foodWords = (s) => norm(s).replace(/contra file/g, 'contrafile').replace(/\b(com|sem)\s+(?=[a-z])/g, '$1').split(/\s+/)
+  .filter((w) => w.length >= 2 && !STOP.has(w) && !/^\d/.test(w)).map(stem);
+const words = foodWords;
+const key = (s) => words(s).join(' ');
+const FOOD_WORDS = FOODS.map((f) => ({ f, t: words(f.name) }));
 
-/** Acha o alimento da tabela cujo nome contém todas as palavras digitadas (ex.: "frango grelhado"). */
+// Nome curto do dia a dia → alimento da tabela (o tipo mais comum).
+const COMMON = new Map(Object.entries({
+  arroz: 'Arroz branco cozido', feijão: 'Feijão carioca cozido', macarrão: 'Macarrão cozido', massa: 'Macarrão cozido', espaguete: 'Macarrão cozido', miojo: 'Macarrão instantâneo seco',
+  pão: 'Pão francês', 'pão de sal': 'Pão francês', 'pão de forma integral': 'Pão integral', cuscuz: 'Cuscuz de milho cozido', aveia: 'Aveia em flocos', milho: 'Milho verde em conserva', 'milho verde': 'Milho verde em conserva',
+  batata: 'Batata inglesa cozida', aipim: 'Mandioca cozida', macaxeira: 'Mandioca cozida', mandioca: 'Mandioca cozida', 'aipim frito': 'Mandioca frita', 'batata baroa': 'Mandioquinha cozida', farofa: 'Farofa pronta',
+  tapioca: 'Tapioca (goma)', goma: 'Tapioca (goma)', cenoura: 'Cenoura crua', beterraba: 'Beterraba cozida', abóbora: 'Abóbora cabotiá cozida', jerimum: 'Abóbora cabotiá cozida', abobrinha: 'Abobrinha cozida',
+  couve: 'Couve refogada', brócolis: 'Brócolis cozido', salada: 'Salada (folhas e legumes)', pimentão: 'Pimentão verde', azeitona: 'Azeitona verde',
+  banana: 'Banana prata', mamão: 'Mamão', 'mamão papaia': 'Mamão', manga: 'Manga haden', mexerica: 'Tangerina', bergamota: 'Tangerina', ponkan: 'Tangerina', uvas: 'Uva', pêra: 'Pera',
+  frango: 'Peito de frango grelhado', 'frango grelhado': 'Peito de frango grelhado', 'peito de frango': 'Peito de frango grelhado', 'frango cru': 'Peito de frango cru', 'frango desfiado': 'Peito de frango cozido',
+  patinho: 'Patinho grelhado', 'carne moída': 'Carne moída refogada', alcatra: 'Alcatra grelhada', hambúrguer: 'Hambúrguer bovino grelhado', linguiça: 'Linguiça de porco grelhada', 'linguiça toscana': 'Linguiça de porco grelhada',
+  charque: 'Charque cozido', tilápia: 'Tilápia grelhada', atum: 'Atum em água', camarão: 'Camarão cozido', bisteca: 'Bisteca de porco grelhada',
+  ovo: 'Ovo cozido', clara: 'Clara de ovo cozida', gema: 'Gema de ovo cozida', omelete: 'Omelete de queijo', leite: 'Leite integral', 'leite em pó': 'Leite em pó integral', iogurte: 'Iogurte natural',
+  'queijo branco': 'Queijo minas frescal', 'queijo minas': 'Queijo minas frescal', cottage: 'Queijo cottage', mussarela: 'Queijo mussarela', muçarela: 'Queijo mussarela', mozarela: 'Queijo mussarela', 'queijo muçarela': 'Queijo mussarela',
+  parmesão: 'Queijo parmesão', ricota: 'Queijo ricota', presunto: 'Presunto sem gordura', whey: 'Whey protein', amendoim: 'Amendoim torrado', 'castanha do brasil': 'Castanha-do-pará', noz: 'Nozes',
+  azeite: 'Azeite de oliva', óleo: 'Óleo de soja', açúcar: 'Açúcar refinado', chocolate: 'Chocolate ao leite', achocolatado: 'Achocolatado em pó', nescau: 'Achocolatado em pó', 'café preto': 'Café', 'café sem açúcar': 'Café',
+  coca: 'Refrigerante de cola', 'coca cola': 'Refrigerante de cola', guaraná: 'Refrigerante de guaraná', estrogonofe: 'Estrogonofe de frango', strogonoff: 'Estrogonofe de frango', coxinha: 'Coxinha de frango',
+}).map(([k, v]) => [key(k), v]));
+// Vagos demais para chutar (as calorias mudam muito).
+const VAGUE = new Set(['pasta', 'bife', 'peito', 'carne', 'castanha', 'queijo', 'doce', 'bolo', 'biscoito', 'bolacha', 'molho', 'creme', 'suco', 'caldo', 'polpa', 'farinha', 'água', 'conserva', 'file'].map(stem).map((w) => norm(w)));
+const close = (list) => { const k = list.map((x) => x.f.kcal), lo = Math.min(...k), hi = Math.max(...k); return hi - lo <= 10 || hi <= lo * 1.15; };
+
+/**
+ * Acha o alimento da tabela. Na dúvida devolve null (o alimento vai para a IA) em vez de dar um palpite:
+ * - todas as palavras digitadas precisam existir, inteiras, no nome ("melancia" não é "mel");
+ * - a primeira palavra do nome precisa ter sido digitada ("água" não é "Atum em água");
+ * - alimento cru só se a pessoa escreveu "cru";
+ * - se sobrar mais de uma opção, só aceita quando as calorias são parecidas.
+ */
 export function matchFood(text) {
-  const q = norm(text).split(/\s+/).filter((w) => w.length >= 2 && !STOP.has(w) && !/^\d/.test(w));
+  const q = words(text);
   if (!q.length) return null;
-  let best = null;
-  for (const { f, t } of FOOD_TOKENS) {
-    const ok = q.every((w) => t.some((n) => n.startsWith(w) || (w.length >= 4 && w.startsWith(n) && n.length >= 3)));
-    if (ok && (!best || t.length < best.t.length)) best = { f, t }; // o nome mais simples ganha
-  }
-  return best?.f || null;
+  const exact = FOOD_WORDS.find(({ t }) => t.length === q.length && q.every((w) => t.includes(w)));
+  const usual = COMMON.get(q.join(' '));
+  if (usual) return food(usual);
+  if (exact) return exact.f;
+  if (q.length === 1 && VAGUE.has(q[0])) return null;
+  const found = FOOD_WORDS.filter(({ t }) => q.includes(t[0]) && q.every((w) => t.includes(w)) && (!t.includes('cru') || q.includes('cru')));
+  if (!found.length) return null;
+  // "batata cozida": entre as opções está o tipo mais comum (inglesa).
+  const def = found.find((x) => x.f.name === COMMON.get(x.t[0]));
+  if (def) return def.f;
+  return close(found) ? found.sort((a, b) => a.t.length - b.t.length)[0].f : null;
 }
 
 /**
@@ -128,7 +126,9 @@ export function parseFoodLines(text) {
     .map((line) => {
       const m = line.match(/(\d+(?:[.,]\d+)?)\s*(?:g|gr|grs|gramas?)\b/i) || line.match(/(\d+(?:[.,]\d+)?)\s*(kg)\b/i);
       let grams = null;
-      if (m) grams = parseFloat(m[1].replace(',', '.')) * (m[2]?.toLowerCase() === 'kg' ? 1000 : 1);
+      const kg = m?.[2]?.toLowerCase() === 'kg';
+      // "1.500 g" é mil e quinhentos (ponto de milhar); "1.500 kg" é um quilo e meio.
+      if (m) grams = parseFloat(!kg && /^\d{1,3}\.\d{3}$/.test(m[1]) ? m[1].replace('.', '') : m[1].replace(',', '.')) * (kg ? 1000 : 1);
       const name = m ? line.replace(m[0], '').replace(/\s*[-:=]\s*$|^\s*[-:=]\s*/g, '').replace(/\s+de\s*$/i, '').trim() : line;
       return { text: line, name: name || line, grams: grams > 0 ? Math.round(grams) : null };
     });
@@ -200,9 +200,10 @@ function hash(str) {
 // Monta o plano do dia; `variant` muda as escolhas de alimentos.
 export function buildPlan(targets, dateKey, variant = 0) {
   const plan = [];
+  let left = { p: 0, c: 0, f: 0 }; // o que faltou (ou sobrou) numa refeição é compensado na próxima
   for (const [key, s] of Object.entries(SLOTS)) {
     const pick = (arr, salt) => arr[(hash(dateKey + key + salt) + variant) % arr.length];
-    let remP = targets.protein * s.share, remC = targets.carbs * s.share, remF = targets.fat * s.share;
+    let remP = targets.protein * s.share + left.p, remC = targets.carbs * s.share + left.c, remF = targets.fat * s.share + left.f;
     const items = [];
     const add = (f, g) => {
       g = r5(g);
@@ -222,6 +223,12 @@ export function buildPlan(targets, dateKey, variant = 0) {
     g1 = Math.min(maxG(pf), Math.max(0, g1));
     add(pf, g1);
     add(cf, Math.min(maxG(cf), Math.max(0, remC) / cf.c * 100));
+    // Porção de carboidrato no limite (metas altas): completa com outras fontes da mesma refeição.
+    const start = s.carb.indexOf(cf.name);
+    for (let i = 1; i < s.carb.length && remC > 10; i++) {
+      const xf = food(s.carb[(start + i) % s.carb.length]);
+      add(xf, Math.min(maxG(xf), remC / xf.c * 100));
+    }
     // Se a porção de proteína bateu no limite, completa com uma fonte extra.
     if (remP > 8 && s.boost) {
       const bf = food(pick(s.boost, 'b'));
@@ -231,6 +238,7 @@ export function buildPlan(targets, dateKey, variant = 0) {
       const ff = food(pick(s.fat, 'f'));
       add(ff, Math.min(maxG(ff), remF / ff.f * 100));
     }
+    left = { p: remP, c: remC, f: remF };
     plan.push({ slot: key, label: s.label, items, total: sumItems(items) });
   }
   return plan;

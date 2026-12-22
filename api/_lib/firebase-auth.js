@@ -21,7 +21,7 @@ export async function verifyUser(req) {
   }
 }
 
-/** Limite simples por usuário (por instância da função). */
+/** Freio de rajadas, na memória desta instância. O limite que vale de verdade está em quota.js. */
 export function rateLimiter(maxPerHour) {
   const hits = new Map();
   return (uid) => {
@@ -40,28 +40,3 @@ export function configMissing() {
 }
 export const configMessage = (missing) =>
   `Servidor sem configuração: falta ${missing.join(' e ')} nas variáveis de ambiente da Vercel (depois de criar, faça Redeploy).`;
-
-/**
- * Só libera a IA para quem tem cadastro no app E está vinculado a um personal (tenant).
- * Lê o próprio documento do usuário pela API REST do Firestore usando o token dele
- * (as regras de segurança valem normalmente; não precisa de credencial de administrador).
- * Para liberar a IA para qualquer conta, defina AI_OPEN_TO_ALL=1 na Vercel.
- */
-export async function canUseAI(uid, req) {
-  if (process.env.AI_OPEN_TO_ALL === '1') return true;
-  const projectId = process.env.FIREBASE_PROJECT_ID;
-  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  try {
-    const r = await fetch(
-      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/users/${encodeURIComponent(uid)}`,
-      { headers: { Authorization: `Bearer ${token}` } }
-    );
-    if (!r.ok) return false;
-    const f = (await r.json()).fields || {};
-    const role = f.role?.stringValue;
-    const tenantId = f.tenantId?.stringValue;
-    return !!tenantId && (role === 'personal' || role === 'aluno');
-  } catch {
-    return false;
-  }
-}

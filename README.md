@@ -20,6 +20,7 @@ tenants/{tenantId}          { name, ownerUid, inviteCode }
 inviteCodes/{CODIGO}        { tenantId, tenantName }
 users/{uid}                 { name, email, role: 'personal'|'aluno', tenantId, ...perfil e metas }
 users/{uid}/workouts|sessions|meals|weights|kv/{id}
+users/{uid}/assessments/{id}     avaliações físicas (só o personal grava; o aluno lê)
 ```
 
 **Fotos e vídeos ficam só no aparelho** (não vão para a nuvem). Para o aluno ver o vídeo de um exercício
@@ -34,12 +35,16 @@ cadastrado pelo personal, use **link do YouTube**.
   a IA monta as fichas pelo nível, objetivo, dias por semana, tempo, local e limitações; a pessoa revisa antes de salvar
   (função [api/generate-workouts.js](api/generate-workouts.js); não envia nome nem e-mail).
 - **Alimentação:** metas calculadas pelo perfil/objetivo, plano diário com gramas (base TACO; cada refeição do plano
-  abre ao tocar), água. **Registrar refeição:** foto da balança com o peso total + um alimento por linha com os gramas
-  ("Arroz 150 g"). Alimentos da tabela TACO são calculados no aparelho; os outros (e a leitura do visor da balança)
-  vão para a IA. O app compara a soma dos alimentos com o peso da balança.
+  abre ao tocar), água. **Registrar refeição:** um alimento por linha, em gramas ("Arroz 150 g") ou medida caseira
+  ("2 ovos", "1 colher de sopa de azeite", "200 ml de leite"). Tudo é calculado no aparelho, sem internet, com a tabela
+  de alimentos; o que não for reconhecido a pessoa completa com sugestões. A IA é opcional e só roda ao tocar no botão
+  (linhas que faltaram ou leitura do visor da balança). O app compara a soma dos alimentos com o peso da balança.
 - **Meta diária:** a Dieta mostra quanto falta / faltou para bater as calorias do dia; no Progresso, o gráfico de 14 dias
   pinta cada dia (verde = batida ±10%, vermelho listrado = abaixo, laranja = acima) e conta os dias sem meta batida.
 - **Progresso:** peso, % gordura, cintura, calorias de 14 dias, evolução de carga, semana em círculos.
+- **Avaliação física:** na aba Avaliação, o personal escolhe o aluno e registra peso, perímetros, dobras do adipômetro (mm)
+  e, se quiser, bioimpedância. O % de gordura sai das tabelas do manual do adipômetro (Durnin/Womersley e Jackson/Pollock);
+  soma fora da tabela gera erro, nunca uma estimativa. Ao salvar, gera um relatório em PDF. O aluno consulta e baixa o PDF.
 - **Visual:** paleta `#7D4A9B` / `#0C3269` / `#F0EDF4`, modo claro e noturno.
 
 ---
@@ -95,16 +100,41 @@ Ou só o site (sem a análise por IA): `python -m http.server 8080` e abra http:
 
 ## Cálculo da refeição com IA
 
-Só o que não está na tabela TACO (e a foto da balança, se o peso não foi digitado) vai para a função
+Só quando a pessoa toca num botão de IA (linhas não reconhecidas ou leitura do visor da balança) o app chama a função
 [api/analyze-meal.js](api/analyze-meal.js) na Vercel, que:
 - só aceita usuários logados (valida o token do Firebase);
 - guarda a chave da Anthropic no servidor (nunca vai para o navegador);
 - usa o modelo `claude-opus-5-5` com saída estruturada (JSON) e fallback automático em caso de recusa;
-- limita cada usuário a 30 análises por hora (por instância da função).
+- só atende personais liberados por você e os alunos deles, dentro dos limites abaixo.
 
-**Custo:** você paga o uso de todos os usuários. Como qualquer pessoa pode criar conta, acompanhe o uso no
-console da Anthropic e defina um limite de gastos lá. Se precisar, restrinja a IA a alunos com personal
-(verificando o `tenantId` no servidor) ou crie uma cota diária no Firestore.
+### Liberar a IA e controlar o custo
+
+Você paga o uso de todos os usuários, então a IA começa **bloqueada para todos**. Para liberar um personal (e os alunos dele):
+
+1. Publique o [firestore.rules](firestore.rules) atual (Console do Firebase → Firestore → Regras).
+2. Em Firestore → Dados → `users`, abra o documento do personal e copie o valor de `tenantId`.
+3. Crie a coleção `aiAccess` e, nela, um documento cujo **ID é esse `tenantId`**. Campos opcionais:
+   - `monthly` (tipo `int64`; em alguns consoles aparece como `number`): limite mensal só deste personal, ex.: `500`;
+   - `active` (boolean): `false` suspende. Apagar o documento também bloqueia.
+
+Vale na hora, sem novo deploy. Limites padrão (mude com variáveis de ambiente na Vercel):
+
+| Variável | Padrão | Limita |
+|---|---|---|
+| `AI_USER_DAILY` | 20 | usos por pessoa por dia (refeição + treino) |
+| `AI_TENANT_MONTHLY` | 300 | usos por mês do personal somado aos alunos |
+
+O uso é contado antes de chamar a IA; se a IA falhar, aquele uso continua contado. Os contadores ficam em `aiUserUsage` e
+`aiTenantUsage`, e as regras só deixam subir. Se o banco não responder, a IA nega. Defina também um limite de gastos no
+console da Anthropic: é a última barreira.
+
+## Uso sem internet
+
+Depois de aberto **uma vez com internet** (já com a conta conectada), o app abre offline com os dados daquele aparelho. O que for
+registrado fica guardado e é enviado sozinho quando a conexão volta. O [sw.js](sw.js) guarda os arquivos do app e o SDK do Firebase.
+
+- Precisam de internet: entrar na conta, IA, vídeos do YouTube e, para o personal, alunos que ele nunca abriu naquele aparelho.
+- Ao criar um arquivo `.js` ou trocar a versão do Firebase, atualize o `sw.js` (`npm test` avisa se faltar) e aumente o número em `CACHE`.
 
 ## Segurança
 
@@ -114,8 +144,8 @@ console da Anthropic e defina um limite de gastos lá. Se precisar, restrinja a 
 - **XSS:** todo dado vindo do banco é escapado antes de ir para a tela, e a **CSP** (em [vercel.json](vercel.json))
   bloqueia scripts de terceiros e código inline. Se editar o `<script>` dentro do `index.html`, recalcule o hash
   `sha256-...` da CSP, senão o tema não é aplicado ao abrir.
-- **IA:** as funções em `api/` exigem login válido (token do Firebase) e conta vinculada a um personal; limite por hora
-  por usuário. Para liberar a IA a qualquer conta, defina `AI_OPEN_TO_ALL=1` na Vercel.
+- **IA:** as funções em `api/` exigem login válido (token do Firebase) e personal liberado em `aiAccess`; limite por
+  dia e por mês no Firestore. `AI_OPEN_TO_ALL=1` na Vercel libera qualquer conta e desliga o limite mensal: evite.
 - **Sair da conta** apaga o cache offline do aparelho (se não houver alterações pendentes de envio).
 - Convites têm 8 caracteres (≈ 1 trilhão de combinações).
 
@@ -140,7 +170,9 @@ Recomendações no console (não dá para fazer pelo código):
 | `firestore.rules` | Regras de segurança (isolamento entre tenants) |
 | `api/analyze-meal.js` | Função da Vercel: lê a balança e calcula alimentos fora da tabela (Claude) |
 | `api/generate-workouts.js` | Função da Vercel: monta treinos com IA |
-| `nutrition.js`, `charts.js` | Cálculo da dieta e gráficos |
+| `assessment.js`, `bodyfat.js`, `guides.js`, `report.js` | Avaliação física: tela, cálculo do % de gordura, figuras de onde medir e PDF (usa `vendor/jspdf.umd.min.js`) |
+| `tests/` | Testes do cálculo de gordura e da dieta (`npm test`) |
+| `nutrition.js`, `foods.js`, `measures.js`, `charts.js` | Cálculo da dieta, tabela de alimentos (TACO), medidas caseiras e gráficos |
 | `sw.js`, `manifest.json`, `icon.svg` | PWA (instalação e offline) |
 
 > As metas de dieta são estimativas e não substituem nutricionista ou médico.
